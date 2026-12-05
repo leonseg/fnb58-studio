@@ -15,7 +15,7 @@ from datetime import datetime
 import numpy as np
 import hid
 from PySide6.QtCore import Qt, QThread, Signal, QTimer, QSettings
-from PySide6.QtGui import QFont, QColor, QAction, QKeySequence
+from PySide6.QtGui import QFont, QColor, QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
     QGridLayout, QGroupBox, QCheckBox, QDoubleSpinBox, QSpinBox, QComboBox, QTabWidget,
@@ -441,9 +441,10 @@ class TimeAxis(pg.AxisItem):
 
 
 class FrAxis(pg.AxisItem):
-    """Axe de valeurs avec virgule decimale."""
+    """Axe de valeurs avec virgule decimale et signe moins typographique."""
     def tickStrings(self, values, scale, spacing):
-        return [s.replace(".", ",") for s in super().tickStrings(values, scale, spacing)]
+        return [s.replace(".", ",").replace("-", "\u2212")
+                for s in super().tickStrings(values, scale, spacing)]
 
 
 def guess_charge_mode(v, i, dp, dn):
@@ -633,7 +634,7 @@ class ValueCard(QFrame):
         lay.setHorizontalSpacing(4)
         lay.setVerticalSpacing(0)
         self.t = QLabel(title)
-        self.badge = QLabel("⚠ ALARME")
+        self.badge = QLabel("Alarme")
         self.badge.setStyleSheet("color:#ffcdd2;background:#c62828;border-radius:4px;"
                                  "font-size:10px;font-weight:700;padding:0 4px;")
         self.badge.setVisible(False)
@@ -802,8 +803,7 @@ class Main(QMainWindow):
         tb.setStyleSheet(
             "QToolBar#mainToolbar QToolButton { padding:5px 9px; }"
             "QToolBar#mainToolbar QToolButton#tbRec:checked { background:#c62828; color:#ffffff; }"
-            "QToolBar#mainToolbar QToolButton#tbPause:checked { background:#7a5c00; color:#fff3c4; }"
-            "QToolBar#mainToolbar QToolButton#tbDemo:checked { background:#16465a; color:#b3e5fc; }"
+            "QToolBar#mainToolbar QToolButton#tbDemo:checked { color:#E0A526; }"
             "QToolBar#mainToolbar::separator { background:#2f3742; width:1px; margin:6px 5px; }")
         self.addToolBar(tb)
         self.lbl_status = QLabel("…")
@@ -825,29 +825,29 @@ class Main(QMainWindow):
         sp.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(sp)
 
-        self.act_rec = QAction("● Enregistrer", self, checkable=True, triggered=self.toggle_record)
+        self.act_rec = QAction("Enregistrer", self, checkable=True, triggered=self.toggle_record)
         self.act_rec.setShortcut(QKeySequence("Ctrl+R"))
-        self.act_pause = QAction("❚❚ Figer", self, checkable=True, triggered=self.toggle_pause)
-        self.act_pause.setShortcut(QKeySequence("Space"))
-        self.act_reset = QAction("↺ Zéro compteurs", self, triggered=lambda: self.reset_counters(True))
-        self.act_reset.setShortcut(QKeySequence("Ctrl+Z"))
-        self.act_clear = QAction("⌫ Effacer", self, triggered=self.clear_graph)
-        self.act_clear.setShortcut(QKeySequence("Ctrl+Shift+Del"))
-        self.act_exp = QAction("⇩ CSV", self, triggered=self.export_csv)
+        self.act_pause = QAction("Figer", self, checkable=True, triggered=self.toggle_pause)
+        self.act_pause.setShortcut(QKeySequence("Ctrl+Space"))
+        self.act_pause.setShortcutContext(Qt.ApplicationShortcut)
+        self.act_reset = QAction("Zéro compteurs", self, triggered=lambda: self.reset_counters(True))
+        self.act_reset.setShortcut(QKeySequence("Ctrl+Shift+Backspace"))
+        self.act_clear = QAction("Effacer", self, triggered=self.clear_graph)
+        self.act_exp = QAction("Exporter CSV", self, triggered=self.export_csv)
         self.act_exp.setShortcut(QKeySequence("Ctrl+E"))
-        self.act_png = QAction("▣ PNG", self, triggered=self.export_png)
-        self.act_png.setShortcut(QKeySequence("Ctrl+P"))
+        self.act_png = QAction("Capture", self, triggered=self.export_png)
+        self.act_png.setShortcut(QKeySequence("Ctrl+Shift+C"))
         self.act_demo = QAction("Démo", self, checkable=True, triggered=self.toggle_demo)
         tips = {
             self.act_rec: ("Enregistrer les mesures dans un fichier CSV (cliquer à nouveau pour "
                            "arrêter)", "Ctrl+R"),
             self.act_pause: ("Figer / reprendre l'affichage des graphiques "
-                             "(l'acquisition continue)", "Espace"),
+                             "(l'acquisition continue)", "Ctrl+Espace"),
             self.act_reset: ("Remettre à zéro les compteurs mAh / Wh / durée et les statistiques",
-                             "Ctrl+Z"),
-            self.act_clear: ("Effacer l'historique des graphiques", "Ctrl+Maj+Suppr"),
+                             "Ctrl+Maj+Retour arrière"),
+            self.act_clear: ("Effacer l'historique des graphiques", None),
             self.act_exp: ("Exporter les données du graphique en CSV", "Ctrl+E"),
-            self.act_png: ("Capture d'écran de la fenêtre en PNG", "Ctrl+P"),
+            self.act_png: ("Capture d'écran de la fenêtre en PNG", "Ctrl+Maj+C"),
             self.act_demo: ("Mode démo : données simulées, sans appareil "
                             "(remet les compteurs et le graphique à zéro)", None),
         }
@@ -999,7 +999,7 @@ class Main(QMainWindow):
         sl.addWidget(self.chk_autostop, 2, 0)
         sl.addWidget(self.sp_stop_s, 2, 1)
         sl.addWidget(self.chk_stop_rec, 3, 0, 1, 3)
-        sl.addWidget(hint("Pour mesurer une batterie : remettez les compteurs à zéro (Ctrl+Z), "
+        sl.addWidget(hint("Pour mesurer une batterie : remettez les compteurs à zéro, "
                           "branchez, puis laissez la fin de charge auto clore la session."), 4, 0, 1, 3)
 
         al_box = QGroupBox("Alarmes")
@@ -1086,8 +1086,8 @@ class Main(QMainWindow):
     def _sync_toolbar(self, *_):
         """Textes des boutons + indicateur REC clignotant (appele aussi toutes les 500 ms)."""
         recording = self.rec_file is not None
-        self.act_rec.setText("■ Arrêter" if recording else "● Enregistrer")
-        self.act_pause.setText("► Reprendre" if self.paused else "❚❚ Figer")
+        self.act_rec.setText("Arrêter" if recording else "Enregistrer")
+        self.act_pause.setText("Reprendre" if self.paused else "Figer")
         if recording:
             if self._rec_ui_t0 is None:
                 self._rec_ui_t0 = time.monotonic()
@@ -1096,7 +1096,7 @@ class Main(QMainWindow):
             dot = "#ff5252" if self._rec_blink else "#5a1e22"
             n = f"{self.rec_count:,}".replace(",", " ")
             self.lbl_rec_ind.setText(
-                f"<span style='color:{dot}'>●</span> REC "
+                f"<span style='color:{dot}'>REC</span> "
                 f"{fmt_dur(time.monotonic() - self._rec_ui_t0)} · {n}")
         else:
             self._rec_ui_t0 = None
@@ -1111,7 +1111,7 @@ class Main(QMainWindow):
                 d = self._plot_data = self._plot_data.copy()
                 for curve, col in self.curves.values():
                     curve.setData(d[:, C_T], d[:, col])
-            self.glw.set_badge("❚❚ Affichage figé" if self.paused else "")
+            self.glw.set_badge("Affichage figé" if self.paused else "")
 
     def _style_counters(self, dim):
         """Compteurs : grises (mais conserves) quand l'appareil ne transmet plus."""
@@ -1178,6 +1178,12 @@ class Main(QMainWindow):
         self.glw = PlotArea()
         self.glw.setBackground("#14181d")
         self.glw.ci.setSpacing(2)
+        # Espace seule fige l'affichage seulement quand le graphique a le focus : ailleurs elle
+        # garde son role normal (cocher une case, presser un bouton)
+        self.glw.setFocusPolicy(Qt.ClickFocus)
+        sc = QShortcut(QKeySequence(Qt.Key_Space), self.glw)
+        sc.setContext(Qt.WidgetWithChildrenShortcut)
+        sc.activated.connect(self.act_pause.trigger)
         v.addWidget(self.glw, 1)
         self.plots = {}
         self.curves = {}
@@ -1303,7 +1309,7 @@ class Main(QMainWindow):
                             f"<span style='{mute}'>max</span> {fmt_num(mx, dec)} {unit}")
                 else:
                     vals = f"<span style='{mute}'>en attente de données</span>"
-                lines.append(f"<span style='color:{color}'>■ {name}</span>&nbsp; {vals}")
+                lines.append(f"<span style='color:{color}'>{name}</span>&nbsp; {vals}")
             html = self._html_box("<br>".join(lines))
             if html != ov["html"]:
                 ov["html"] = html
@@ -1402,12 +1408,12 @@ QPushButton:disabled { color:#5b6672; }
         nl = QHBoxLayout(notice)
         nl.setContentsMargins(8, 3, 6, 3)
         nl.setSpacing(8)
-        warn = QLabel("⚠  La tension demandée sort sur le port de <b>sortie</b> du FNB58 : "
+        warn = QLabel("La tension demandée sort sur le port de <b>sortie</b> du FNB58 : "
                       "débranchez ce qui ne la supporte pas.")
         warn.setToolTip(self.TRIG_NOTICE_LONG)
         warn.setWordWrap(True)
         self.btn_trig_info = QToolButton()
-        self.btn_trig_info.setText("ⓘ Détails")
+        self.btn_trig_info.setText("Détails")
         self.btn_trig_info.setCheckable(True)
         self.btn_trig_info.setToolTip(self.TRIG_NOTICE_LONG)
         nl.addWidget(warn, 1)
@@ -1452,7 +1458,7 @@ QPushButton:disabled { color:#5b6672; }
         self.sl_trig_volt.valueChanged.connect(
             lambda k: self.set_trig_mv(TRIGGER_PROTOCOLS[self.cb_trig_proto.currentIndex()][1][k]))
         self.cb_trig_proto.currentIndexChanged.connect(self._fill_trig_volts)
-        self.btn_trig = QPushButton("⚡ Déclencher")
+        self.btn_trig = QPushButton("Déclencher")
         self.btn_trig.setObjectName("trigGo")
         self.btn_trig.clicked.connect(self.on_trigger_clicked)
         self.btn_release = QPushButton("Relâcher (retour 5 V)")
@@ -1507,7 +1513,7 @@ QPushButton:disabled { color:#5b6672; }
         pg_.addWidget(self.lbl_live_delta, 2, 1, Qt.AlignRight)
         pg_.setColumnStretch(0, 1)
         ll.addWidget(panel)
-        self.trig_spark = pg.PlotWidget(background="#14181d")
+        self.trig_spark = pg.PlotWidget(background="#14181d", axisItems={"left": FrAxis("left")})
         self.trig_spark.setFixedHeight(74)
         self.trig_spark.setMouseEnabled(False, False)
         self.trig_spark.setMenuEnabled(False)
@@ -1588,11 +1594,11 @@ QPushButton:disabled { color:#5b6672; }
         row.addWidget(self.sp_step_dur)
         self.plan_edit_btns = []
         for text, tip, fn in (
-                ("＋ Ajouter", "Ajoute au plan le protocole + la tension choisis, avec cette durée",
+                ("Ajouter", "Ajoute au plan le protocole + la tension choisis, avec cette durée",
                  self.plan_add),
                 ("Supprimer", "Supprime les étapes sélectionnées", self.plan_del),
-                ("▲", "Monter l'étape", lambda: self.plan_move(-1)),
-                ("▼", "Descendre l'étape", lambda: self.plan_move(1)),
+                ("Monter", "Monter l'étape", lambda: self.plan_move(-1)),
+                ("Descendre", "Descendre l'étape", lambda: self.plan_move(1)),
                 ("Vider", "Supprime toutes les étapes", self.plan_clear),
                 (None, None, None),
                 ("Importer…", "Charger un plan JSON", self.plan_import),
@@ -1603,8 +1609,6 @@ QPushButton:disabled { color:#5b6672; }
             b = QPushButton(text)
             b.setToolTip(tip)
             b.clicked.connect(fn)
-            if text in ("▲", "▼"):
-                b.setFixedWidth(34)
             row.addWidget(b)
             if text != "Exporter…":
                 self.plan_edit_btns.append(b)
@@ -1614,9 +1618,9 @@ QPushButton:disabled { color:#5b6672; }
 
         row2 = QHBoxLayout()
         row2.setSpacing(6)
-        self.btn_plan_start = QPushButton("▶ Démarrer")
-        self.btn_plan_pause = QPushButton("⏸ Pause")
-        self.btn_plan_stop = QPushButton("■ Arrêter")
+        self.btn_plan_start = QPushButton("Démarrer")
+        self.btn_plan_pause = QPushButton("Pause")
+        self.btn_plan_stop = QPushButton("Arrêter")
         self.btn_plan_start.clicked.connect(self.plan_start)
         self.btn_plan_pause.clicked.connect(self.plan_pause)
         self.btn_plan_stop.clicked.connect(lambda: self.plan_stop("Plan arrêté"))
@@ -1703,7 +1707,7 @@ QPushButton:disabled { color:#5b6672; }
             wdg.blockSignals(False)
         for b in self.trig_chips:
             b.setChecked(b.property("mv") == mv)
-        self.btn_trig.setText(f"⚡ Déclencher {fmt_num(mv / 1000, 2)} V")
+        self.btn_trig.setText(f"Déclencher {fmt_num(mv / 1000, 2)} V")
         return mv
 
     def current_trig_mv(self):
@@ -1859,7 +1863,7 @@ QPushButton:disabled { color:#5b6672; }
         n_rows = self.plan_table.rowCount()
         self._ui_set("pl_start", self.btn_plan_start.setEnabled,
                      conn and n_rows > 0 and (not plan_on or paused))
-        self._ui_set("pl_start_t", self.btn_plan_start.setText, "▶ Reprendre" if paused else "▶ Démarrer")
+        self._ui_set("pl_start_t", self.btn_plan_start.setText, "Reprendre" if paused else "Démarrer")
         self._ui_set("pl_pause", self.btn_plan_pause.setEnabled, self.plan_timer.isActive())
         self._ui_set("pl_stop", self.btn_plan_stop.setEnabled, plan_on)
         self._ui_set("pl_exp", self.btn_plan_export.setEnabled, n_rows > 0)
@@ -1884,7 +1888,7 @@ QPushButton:disabled { color:#5b6672; }
                 ok = abs(d) <= max(0.3, 0.05 * tgt)
                 sign = "±" if abs(d) < 0.005 else "+" if d > 0 else "−"
                 self._ui_set("live_d", self.lbl_live_delta.setText,
-                             ("✓ " if ok else "✗ ") + f"Écart {sign}{fmt_num(abs(d), 2)} V")
+                             f"Écart {sign}{fmt_num(abs(d), 2)} V")
                 self._ui_set("live_dc", self.lbl_live_delta.setStyleSheet,
                              "font-family:Consolas,monospace;color:"
                              + ("#81C784" if ok else "#FFB74D" if busy else "#E57373") + ";")
@@ -1936,7 +1940,7 @@ QPushButton:disabled { color:#5b6672; }
     def _plan_update_total(self):
         rows = self._plan_rows()
         if not rows:
-            self.lbl_plan_total.setText("Plan vide : choisissez protocole + tension, puis « ＋ Ajouter »")
+            self.lbl_plan_total.setText("Plan vide : choisissez protocole + tension, puis « Ajouter »")
             return
         top = max(mv for _, mv, _ in rows)
         n = len(rows)
@@ -1950,7 +1954,7 @@ QPushButton:disabled { color:#5b6672; }
         try:
             for r in range(t.rowCount()):
                 cur = r == idx
-                t.setVerticalHeaderItem(r, QTableWidgetItem("▶" if cur else str(r + 1)))
+                t.setVerticalHeaderItem(r, QTableWidgetItem(str(r + 1)))
                 for c in range(3):
                     it = t.item(r, c)
                     if it is None:
@@ -2161,7 +2165,7 @@ QPushButton:disabled { color:#5b6672; }
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.btn_import = QPushButton("⇩ Importer depuis l'appareil")
+        self.btn_import = QPushButton("Importer depuis l'appareil")
         self.btn_import.setObjectName("offImport")
         self.btn_import.clicked.connect(self.on_import_clicked)
         self.prog_import = QProgressBar()
@@ -2207,7 +2211,7 @@ QPushButton:disabled { color:#5b6672; }
             "hors-ligne (choisissez l'intervalle d'échantillonnage ; voir le manuel FNIRSI).</li>"
             "<li>Laissez la mesure se dérouler, puis arrêtez l'enregistrement sur l'appareil.</li>"
             "<li>Branchez le port <b>PC</b> du FNB58 à l'ordinateur : l'état passe à « Connecté ».</li>"
-            "<li>Cliquez sur <b>⇩ Importer depuis l'appareil</b>. Le transfert prend quelques secondes.</li>"
+            "<li>Cliquez sur <b>Importer depuis l'appareil</b>. Le transfert prend quelques secondes.</li>"
             "</ol>")
         steps.setWordWrap(True)
         steps.setTextFormat(Qt.RichText)
@@ -2267,7 +2271,8 @@ QPushButton:disabled { color:#5b6672; }
         specs = (("V", "Tension (V)", COLORS["V"]), ("I", "Courant (A)", COLORS["I"]),
                  ("P", "Puissance (W)", COLORS["P"]))
         for n, (key, label, col) in enumerate(specs):
-            p = self.off_glw.addPlot(row=n, col=0, axisItems={"bottom": TimeAxis("bottom")})
+            p = self.off_glw.addPlot(row=n, col=0, axisItems={"bottom": TimeAxis("bottom"),
+                                                              "left": FrAxis("left")})
             p.setLabel("left", label)
             p.showGrid(x=True, y=True, alpha=0.18)
             p.getAxis("left").setWidth(60)
@@ -2316,8 +2321,8 @@ QPushButton:disabled { color:#5b6672; }
                "Aucun appareil connecté : branchez le port PC du FNB58 (ou activez la Démo)")
         if self.btn_import.toolTip() != tip:
             self.btn_import.setToolTip(tip)
-        ctext = ("<span style='color:#81C784'>● Appareil connecté : prêt à importer.</span>" if conn
-                 else "<span style='color:#E57373'>● Aucun appareil connecté.</span>")
+        ctext = ("<span style='color:#81C784'>Appareil connecté : prêt à importer.</span>" if conn
+                 else "<span style='color:#E57373'>Aucun appareil connecté.</span>")
         if self.lbl_off_conn.text() != ctext:
             self.lbl_off_conn.setText(ctext)
         has = self.offline is not None and not self._off_busy
@@ -2452,8 +2457,8 @@ QPushButton:disabled { color:#5b6672; }
         b_copy = QPushButton("Copier le tableau")
         b_copy.setToolTip("Copie le tableau (séparé par des tabulations) pour le coller dans Excel.")
         b_copy.clicked.connect(self._stats_copy)
-        b_zero = QPushButton("↺ Remettre à zéro")
-        b_zero.setToolTip("Remet à zéro les statistiques et les compteurs mAh / Wh (Ctrl+Z).")
+        b_zero = QPushButton("Remettre à zéro")
+        b_zero.setToolTip("Remet à zéro les statistiques et les compteurs mAh / Wh.")
         b_zero.clicked.connect(lambda: (self.reset_counters(True), self._refresh_stats()))
         head.addWidget(b_copy)
         head.addWidget(b_zero)
@@ -2466,7 +2471,7 @@ QPushButton:disabled { color:#5b6672; }
         self.stats.horizontalHeaderItem(0).setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self._stat_items = []
         for r, (name, unit, ck, _) in enumerate(self.STAT_ROWS):
-            lab = QLabel(f"<span style='color:{COLORS[ck]};font-size:15px;'>●</span>&nbsp;&nbsp;"
+            lab = QLabel(f"<span style='color:{COLORS[ck]};'>&#9646;</span>&nbsp;&nbsp;"
                          f"{name} <span style='color:#9aa5b1;'>({unit})</span>")
             lab.setObjectName("statName")
             self.stats.setCellWidget(r, 0, lab)
@@ -2559,7 +2564,7 @@ QPushButton:disabled { color:#5b6672; }
     def on_status(self, text, ok):
         self.connected = ok
         color = "#81C784" if ok else "#E57373"
-        self.lbl_status.setText(f"● {text}")
+        self.lbl_status.setText(text)
         self.lbl_status.setStyleSheet(f"font-weight:600;padding:0 10px;color:{color};")
         if not ok:
             self.logmsg(text)
@@ -2700,7 +2705,7 @@ QPushButton:disabled { color:#5b6672; }
         b_demo.setObjectName("hintAction")
         b_demo.setCursor(Qt.PointingHandCursor)
         b_demo.clicked.connect(self._hint_demo)
-        b_x = QToolButton(text="✕")
+        b_x = QToolButton(text="Masquer")
         b_x.setObjectName("hintClose")
         b_x.setToolTip("Masquer cette indication")
         b_x.setCursor(Qt.PointingHandCursor)
@@ -2763,10 +2768,11 @@ QPushButton:disabled { color:#5b6672; }
             ks = a.shortcut()
             if ks.isEmpty():
                 continue
-            name = a.text().replace("&", "").lstrip("●⏸▶↺■⇩⚡ ").strip()
+            name = a.text().replace("&", "").strip()
             keys = ks.toString(QKeySequence.NativeText).replace("Space", "Espace")
             if (keys, name) not in rows:
                 rows.append((keys, name))
+        rows.append(("Espace", "Figer / reprendre (graphique sélectionné)"))
         rows.sort(key=lambda r: (r[0] != "F1", len(r[0]) > 3, r[0]))
         return rows
 
@@ -2970,7 +2976,7 @@ le mode <b>Démo</b> génère des mesures simulées.</p>
             self.rec_last_flush = time.monotonic()
             self.cb_rec_rate.setEnabled(False)
             self.chk_excel_fr.setEnabled(False)
-            self.act_rec.setText("■ Arrêter")
+            self.act_rec.setText("Arrêter")
             self.logmsg(f"Enregistrement démarré : {path}")
         else:
             if self.rec_file:
@@ -2982,7 +2988,7 @@ le mode <b>Démo</b> génère des mesures simulées.</p>
             self.rec_writer = None
             self.cb_rec_rate.setEnabled(True)
             self.chk_excel_fr.setEnabled(True)
-            self.act_rec.setText("● Enregistrer")
+            self.act_rec.setText("Enregistrer")
 
     def _write_row(self, row):
         if self.rec_t0 is None:
@@ -3017,7 +3023,7 @@ le mode <b>Démo</b> génère des mesures simulées.</p>
         if self.rec_file and (force or time.monotonic() - self.rec_last_flush > 2):
             self.rec_file.flush()
             self.rec_last_flush = time.monotonic()
-            self.lbl_rec.setText(f"● {os.path.basename(self.rec_path)} — {self.rec_count} lignes")
+            self.lbl_rec.setText(f"En cours : {os.path.basename(self.rec_path)} — {self.rec_count} lignes")
 
     # ---------------------------------------------------------------- export
     def export_csv(self):
@@ -3056,7 +3062,7 @@ le mode <b>Démo</b> génère des mesures simulées.</p>
     # ---------------------------------------------------------------- affichage
     def toggle_pause(self, on):
         self.paused = on
-        self.act_pause.setText("▶ Reprendre" if on else "⏸ Figer")
+        self.act_pause.setText("Reprendre" if on else "Figer")
 
     def update_plots(self, force=False):
         if (self.paused and not force) or not self.plots:
@@ -3139,7 +3145,7 @@ le mode <b>Démo</b> génère des mesures simulées.</p>
                 parts.append(f"<span style='color:{color}'>{prefix}"
                              f"<b style='font-size:13px'>{fmt_num(y, dec)}</b> {unit}</span>")
             if i == 0:
-                parts.insert(0, f"<span style='color:#9aa5b1'>⌖ {fmt_t(tx)}</span>")
+                parts.insert(0, f"<span style='color:#9aa5b1'>t {fmt_t(tx)}</span>")
             cur = ov["cursor"]
             cur.setHtml(self._html_box("<br>".join(parts)))
             pt = p.vb.mapFromView(pg.Point(tx, max(ys)))      # pixels dans la ViewBox
@@ -3163,7 +3169,7 @@ le mode <b>Démo</b> génère des mesures simulées.</p>
         if stale:
             for c in cards:
                 c.set_stale()
-            self.lbl_level.setText("⚡ —")
+            self.lbl_level.setText("—")
             self.lbl_proto.setText("D+/D− : —")
             self.lbl_ripple.setText("Ondulation : —")
             self._style_counters(True)
@@ -3187,7 +3193,7 @@ le mode <b>Démo</b> génère des mesures simulées.</p>
             rip = (last1s[:, C_V].max() - last1s[:, C_V].min()) * 1000
             self.lbl_ripple.setText(f"Ondulation : {fmt_num(rip, 0)} mV c.-à-c. (1 s)")
             level, proto = guess_charge_mode(v, i, m[C_DP], m[C_DN])
-            self.lbl_level.setText("⚡ " + level)
+            self.lbl_level.setText(level)
             self.lbl_proto.setText("D+/D− : " + proto)
 
         self.lbl_mah.setText(f"{fmt_num(self.mah, 2)} mAh")
@@ -3283,7 +3289,7 @@ QToolButton { padding:5px 10px; border-radius:6px; border:1px solid transparent;
 QToolButton:hover { background:#2a313a; }
 QToolButton:pressed { background:#323b46; }
 QToolButton:focus { border-color:#4FC3F7; }
-QToolButton:checked { background:#7a2228; }
+QToolButton:checked { background:#242a31; border-color:#4FC3F7; }
 QToolButton:disabled { color:#5f6b78; }
 
 QPushButton { background:#232a33; border:1px solid #343e4a; border-radius:6px; padding:5px 12px; }
