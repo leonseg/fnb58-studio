@@ -11,7 +11,7 @@ def a1():
     print("status:", w.lbl_status.text()); w.tabs.setCurrentIndex(3); w.on_import_clicked()
 def a2():
     print("offline:", w.lbl_off.text()); w.grab().save("real_offline.png")
-    w.tabs.setCurrentIndex(2); w.cb_trig_proto.setCurrentIndex(0); w.cb_trig_volt.setCurrentIndex(0)
+    w.tabs.setCurrentIndex(2); w.cb_trig_proto.setCurrentIndex(0); w.set_trig_mv(5000)
     w.on_trigger_clicked()
 def a3():
     print("trigger:", w.lbl_trig.text()); w.grab().save("real_trigger.png")
