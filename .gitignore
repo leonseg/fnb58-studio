@@ -6,3 +6,6 @@ test_out/
 selftest.*
 real.png
 *.png
+.claude/
+_scratch/
+merged/
