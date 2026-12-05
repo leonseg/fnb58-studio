@@ -4,6 +4,7 @@ Protocole HID (interface 3) : init aa81, aa82, aa82 puis aa83 chaque seconde.
 Paquets type 0x04 = 4 echantillons de 15 octets, CRC-8 (poly 0x39, init 0x42), ~100 ech/s.
 """
 import csv
+import json
 import math
 import os
 import sys
@@ -19,12 +20,12 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
     QGridLayout, QGroupBox, QCheckBox, QDoubleSpinBox, QSpinBox, QComboBox, QTabWidget,
     QTableWidget, QTableWidgetItem, QPlainTextEdit, QFileDialog, QMessageBox, QFrame,
-    QSplitter, QScrollArea, QHeaderView, QToolBar, QSizePolicy,
+    QSplitter, QScrollArea, QHeaderView, QToolBar, QSizePolicy, QProgressBar,
 )
 import pyqtgraph as pg
 
 APP_NAME = "FNB58 Studio"
-VERSION = "1.0"
+VERSION = "1.1"
 
 # (vid, pid, nom, fnb58_like)
 DEVICES = [
@@ -34,9 +35,42 @@ DEVICES = [
     (0x0483, 0x003B, "FNIRSI C1", False),
 ]
 
-CMD_INFO = b"\xaa\x81" + b"\x00" * 61 + b"\x8e"
-CMD_START = b"\xaa\x82" + b"\x00" * 61 + b"\x96"
-CMD_REFRESH = b"\xaa\x83" + b"\x00" * 61 + b"\x9e"
+def crc8(data, poly=0x39, init=0x42):
+    c = init
+    for b in data:
+        c ^= b
+        for _ in range(8):
+            c = ((c << 1) ^ poly) & 0xFF if c & 0x80 else (c << 1) & 0xFF
+    return c
+
+
+# Commandes HID (trames 64 octets : AA, cmd, donnees, zeros, CRC-8 sur octets 1..62).
+# Reconstituees du logiciel officiel FNIRSI UsbMeter v0.0.6 (analyse statique) et verifiees
+# sur l'appareil : 81 info, 82 demarrer flux, 83 maintien, 84 info enregistrement hors-ligne,
+# 85 debut transfert, 86 paquet suivant, 87 abandon transfert, 88 declencher, 89 relacher.
+CMD_GET_INFO, CMD_START_STREAM, CMD_KEEPALIVE = 0x81, 0x82, 0x83
+CMD_REC_INFO, CMD_REC_BEGIN, CMD_REC_NEXT, CMD_REC_ABORT = 0x84, 0x85, 0x86, 0x87
+CMD_TRIGGER, CMD_RELEASE = 0x88, 0x89
+
+# Declenchement : index de protocole (octet 2) + tension en mV (u16 LE)
+TRIGGER_PROTOCOLS = [
+    ("QC 2.0", [5000, 9000, 12000, 20000]),
+    ("QC 3.0", list(range(3600, 20001, 200))),
+    ("Huawei FCP", [5000, 9000, 12000]),
+    ("Huawei SCP", list(range(3300, 10001, 20))),
+    ("Samsung AFC", [9000, 12000]),
+]
+
+
+def make_frame(cmd, payload=b""):
+    inner = bytes([cmd]) + bytes(payload) + bytes(61 - len(payload))
+    return b"\xaa" + inner + bytes([crc8(inner)])
+
+
+CMD_INFO = make_frame(CMD_GET_INFO)
+CMD_START = make_frame(CMD_START_STREAM)
+CMD_REFRESH = make_frame(CMD_KEEPALIVE)
+assert CMD_INFO[-1] == 0x8E and CMD_START[-1] == 0x96 and CMD_REFRESH[-1] == 0x9E
 
 # colonnes des echantillons
 C_T, C_V, C_I, C_P, C_DP, C_DN, C_TEMP = range(7)
@@ -48,31 +82,45 @@ COLORS = {
 }
 
 
-def crc8(data, poly=0x39, init=0x42):
-    c = init
-    for b in data:
-        c ^= b
-        for _ in range(8):
-            c = ((c << 1) ^ poly) & 0xFF if c & 0x80 else (c << 1) & 0xFF
-    return c
-
-
 def decode_packet(r):
-    """Retourne une liste de (V, I, D+, D-, T) ou None si invalide."""
-    if len(r) < 64 or r[0] != 0xAA or r[1] != 0x04:
+    """Retourne (type, contenu) ; ("crc", None) si CRC faux ; None si inconnu."""
+    if len(r) < 64 or r[0] != 0xAA:
         return None
     if crc8(r[1:63]) != r[63]:
-        return False
-    out = []
-    for k in range(4):
-        o = 2 + 15 * k
-        v = int.from_bytes(r[o:o + 4], "little") / 1e5
-        i = int.from_bytes(r[o + 4:o + 8], "little") / 1e5
-        dp = int.from_bytes(r[o + 8:o + 10], "little") / 1e3
-        dn = int.from_bytes(r[o + 10:o + 12], "little") / 1e3
-        t = int.from_bytes(r[o + 13:o + 15], "little") / 10.0
-        out.append((v, i, dp, dn, t))
-    return out
+        return ("crc", None)
+    t = r[1]
+    if t == 0x04:
+        out = []
+        for k in range(4):
+            o = 2 + 15 * k
+            v = int.from_bytes(r[o:o + 4], "little") / 1e5
+            i = int.from_bytes(r[o + 4:o + 8], "little") / 1e5
+            dp = int.from_bytes(r[o + 8:o + 10], "little") / 1e3
+            dn = int.from_bytes(r[o + 10:o + 12], "little") / 1e3
+            temp = int.from_bytes(r[o + 13:o + 15], "little") / 10.0
+            if r[o + 12] == 0:          # octet 12 = signe de la temperature
+                temp = -temp
+            out.append((v, i, dp, dn, temp))
+        return ("data", out)
+    if t == 0x03:
+        return ("info", bytes(r[2:18]))
+    if t == 0x05:                       # en-tete enregistrement hors-ligne
+        count = int.from_bytes(r[2:4], "little")
+        rate = int.from_bytes(r[6:10], "little") / 1000.0   # ech/s
+        return ("rec_info", (count, rate))
+    if t == 0x06:                       # paquet de points : n x (V u32, I u32) / 1e5
+        n = min(r[2], 7)
+        pts = []
+        for k in range(n):
+            o = 3 + 8 * k
+            pts.append((int.from_bytes(r[o:o + 4], "little") / 1e5,
+                        int.from_bytes(r[o + 4:o + 8], "little") / 1e5))
+        return ("rec_chunk", pts)
+    if t == 0x07:
+        return ("trig_ok", None)
+    if t == 0x08:
+        return ("trig_fail", None)
+    return ("other", bytes(r[:16]))
 
 
 # ----------------------------------------------------------------------------- acquisition
@@ -80,6 +128,12 @@ class Acquisition(QThread):
     samples = Signal(object)          # np.ndarray (n, NCOL)
     status = Signal(str, bool)        # texte, connecte
     info = Signal(str)                # journal
+    rec_progress = Signal(int, int)   # recus, total
+    rec_done = Signal(object, float)  # np.ndarray (n, 2) V/I, ech/s
+    rec_failed = Signal(str)
+    trig_result = Signal(bool)        # reponse 07/08 de l'appareil
+
+    REC_TIMEOUT = 3.0
 
     def __init__(self, demo=False):
         super().__init__()
@@ -88,9 +142,22 @@ class Acquisition(QThread):
         self.rate = 100.0             # ech/s mesure
         self.crc_errors = 0
         self.t_index = 0              # compteur d'echantillons -> temps base sur l'echantillonnage
+        self._cmds = deque()          # commandes a envoyer (thread-safe pour append/popleft)
+        self.trigger_active = False
+        self._rec = None              # etat du transfert hors-ligne
 
     def stop(self):
         self._stop = True
+
+    # --- API appelee depuis l'interface (thread GUI) ---
+    def send_trigger(self, proto_index, millivolts):
+        self._cmds.append(("trigger", proto_index, millivolts))
+
+    def send_release(self):
+        self._cmds.append(("release",))
+
+    def start_import(self):
+        self._cmds.append(("import",))
 
     def _find(self):
         for vid, pid, name, like58 in DEVICES:
@@ -123,6 +190,7 @@ class Acquisition(QThread):
                 if not announced_absent:
                     self.status.emit("Déconnecté — branchez le FNB58 (port PC)", False)
                     announced_absent = True
+                self._fail_pending("appareil déconnecté")
                 self.msleep(700)
                 continue
             announced_absent = False
@@ -139,18 +207,78 @@ class Acquisition(QThread):
             except Exception as e:  # noqa: BLE001
                 self.info.emit(f"Erreur de communication : {e}")
             finally:
+                if self.trigger_active:
+                    try:
+                        self._write(h, make_frame(CMD_RELEASE))
+                        self.trigger_active = False
+                    except Exception:  # noqa: BLE001
+                        pass
                 try:
                     h.close()
                 except Exception:  # noqa: BLE001
                     pass
+            self._fail_pending("connexion perdue")
             if not self._stop:
                 self.status.emit("Connexion perdue — reconnexion…", False)
                 self.msleep(800)
+
+    def _fail_pending(self, why):
+        if self._rec is not None:
+            self._rec = None
+            self.rec_failed.emit(why)
+        while self._cmds:
+            c = self._cmds.popleft()
+            if c[0] == "import":
+                self.rec_failed.emit(why)
 
     def _write(self, h, cmd):
         r = h.write(b"\x00" + cmd)
         if r <= 0:
             raise IOError(f"écriture HID refusée ({h.error()})")
+
+    def _do_command(self, h, c):
+        if c[0] == "trigger":
+            _, p, mv = c
+            self._write(h, make_frame(CMD_TRIGGER, bytes([p]) + int(mv).to_bytes(2, "little")))
+            self.trigger_active = True
+        elif c[0] == "release":
+            self._write(h, make_frame(CMD_RELEASE))
+            self.trigger_active = False
+        elif c[0] == "import":
+            if self._rec is not None:
+                return
+            self._rec = {"state": "info", "deadline": time.monotonic() + self.REC_TIMEOUT,
+                         "pts": [], "count": 0, "rate": 0.0}
+            self._write(h, make_frame(CMD_REC_INFO))
+
+    def _on_rec(self, h, kind, val):
+        rec = self._rec
+        if rec is None:
+            return
+        if kind == "rec_info" and rec["state"] == "info":
+            count, rate = val
+            if count == 0:
+                self._rec = None
+                self.rec_done.emit(np.zeros((0, 2)), rate)
+                return
+            rec.update(state="data", count=count, rate=rate if rate > 0 else 1.0)
+            self.rec_progress.emit(0, count)
+            self._write(h, make_frame(CMD_REC_BEGIN))
+            self._write(h, make_frame(CMD_REC_NEXT))
+        elif kind == "rec_chunk" and rec["state"] == "data":
+            rec["pts"].extend(val)
+            got = len(rec["pts"])
+            self.rec_progress.emit(min(got, rec["count"]), rec["count"])
+            if got >= rec["count"] or not val:
+                self._rec = None
+                arr = np.array(rec["pts"][:rec["count"]], dtype=float).reshape(-1, 2)
+                self.rec_done.emit(arr, rec["rate"])
+                return
+            self._write(h, make_frame(CMD_REC_NEXT))
+        else:
+            return
+        if self._rec is not None:
+            self._rec["deadline"] = time.monotonic() + self.REC_TIMEOUT
 
     def _session(self, h, name, like58):
         self._write(h, CMD_INFO)
@@ -162,21 +290,38 @@ class Acquisition(QThread):
         self.status.emit(f"Connecté : {name}", True)
         self.info.emit(f"Connecté à {name}")
         next_refresh = time.monotonic() + refresh
-        last_data = time.monotonic()
+        last_alive = time.monotonic()
         last_emit = time.monotonic()
         rate_t0, rate_n = time.monotonic(), 0
         buf = []
         while not self._stop:
-            r = h.read(64, 100)
+            while self._cmds:
+                self._do_command(h, self._cmds.popleft())
+            r = h.read(64, 50)
             now = time.monotonic()
             if r:
                 res = decode_packet(bytes(r))
-                if res is False:
-                    self.crc_errors += 1
-                elif res:
-                    buf.extend(res)
-                    rate_n += len(res)
-                    last_data = now
+                if res is not None:
+                    kind, val = res
+                    if kind == "crc":
+                        self.crc_errors += 1
+                    else:
+                        last_alive = now
+                        if kind == "data":
+                            buf.extend(val)
+                            rate_n += len(val)
+                        elif kind in ("rec_info", "rec_chunk"):
+                            self._on_rec(h, kind, val)
+                        elif kind in ("trig_ok", "trig_fail"):
+                            self.trig_result.emit(kind == "trig_ok")
+                        elif kind == "other":
+                            self.info.emit(f"Paquet inconnu reçu : {val.hex()}")
+            if self._rec is not None and now > self._rec["deadline"]:
+                self._rec = None
+                try:
+                    self._write(h, make_frame(CMD_REC_ABORT))
+                finally:
+                    self.rec_failed.emit("l'appareil ne répond plus (délai dépassé)")
             if now - rate_t0 >= 5.0:
                 if rate_n > 0:
                     meas = rate_n / (now - rate_t0)
@@ -189,22 +334,41 @@ class Acquisition(QThread):
             if now >= next_refresh:
                 self._write(h, CMD_REFRESH)
                 next_refresh = now + refresh
-            if now - last_data > 4.0:
-                raise IOError("aucune donnée depuis 4 s")
+            if now - last_alive > 6.0:
+                raise IOError("aucune donnée depuis 6 s")
 
     def _run_demo(self):
         self.status.emit("Mode DÉMO (données simulées)", True)
         self.info.emit("Mode démo démarré")
         t0 = time.monotonic()
         n = 0
+        demo_v = None
         while not self._stop:
             self.msleep(50)
+            while self._cmds:
+                c = self._cmds.popleft()
+                if c[0] == "trigger":
+                    demo_v = c[2] / 1000.0
+                    self.trigger_active = True
+                    self.trig_result.emit(True)
+                elif c[0] == "release":
+                    demo_v = None
+                    self.trigger_active = False
+                elif c[0] == "import":
+                    m = 600
+                    k = np.arange(m)
+                    pts = np.column_stack((5.05 + 0.02 * np.sin(k / 9),
+                                           np.clip(2.1 - k / 400, 0.05, None)))
+                    for done in range(0, m + 1, 140):
+                        self.rec_progress.emit(min(done, m), m)
+                        self.msleep(60)
+                    self.rec_done.emit(pts, 1.0)
             target = int((time.monotonic() - t0) * 100)
             buf = []
             while n < target:
                 s = n / 100.0
                 phase = (s // 20) % 4
-                vset = [5.0, 9.0, 15.0, 20.0][int(phase)]
+                vset = demo_v if demo_v is not None else [5.0, 9.0, 15.0, 20.0][int(phase)]
                 v = vset + 0.02 * math.sin(s * 50) + np.random.normal(0, 0.005)
                 i = max(0.0, 1.6 + 0.5 * math.sin(s / 7) + np.random.normal(0, 0.02))
                 if s % 80 > 70:
@@ -333,17 +497,18 @@ class ValueCard(QFrame):
         self.setStyleSheet(
             f"#card{{background:#1e2329;border-radius:10px;border-left:5px solid {color};}}")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 6, 12, 6)
+        lay.setContentsMargins(10, 3, 8, 3)
         lay.setSpacing(0)
         self.t = QLabel(title)
-        self.t.setStyleSheet("color:#9aa5b1;font-size:12px;")
+        self.t.setStyleSheet("color:#9aa5b1;font-size:11px;")
         self.v = QLabel("—")
-        self.v.setStyleSheet(f"color:{color};font-size:30px;font-weight:600;font-family:Consolas,monospace;")
+        self.v.setStyleSheet(f"color:{color};font-size:21px;font-weight:600;font-family:Consolas,monospace;")
         self.sub = QLabel("")
         self.sub.setStyleSheet("color:#6b7785;font-size:11px;")
         lay.addWidget(self.t)
         lay.addWidget(self.v)
         lay.addWidget(self.sub)
+        self.sub.setVisible(False)
         self._alarm = False
         self.color = color
 
@@ -354,6 +519,7 @@ class ValueCard(QFrame):
             self.v.setText(f"{fmt_num(x, self.dec)} {self.unit}")
         if sub is not None:
             self.sub.setText(sub)
+            self.sub.setVisible(bool(sub))
 
     def alarm(self, on):
         if on == self._alarm:
@@ -382,7 +548,9 @@ class Main(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} {VERSION}")
-        self.resize(1400, 880)
+        avail = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1400, int(avail.width() * 0.94)), min(860, int(avail.height() * 0.9)))
+        self.setMinimumSize(980, 560)
         self.settings = QSettings("leonseg", "FNB58Studio")
 
         self.raw = Ring(100 * 60 * 20, NCOL)      # 20 min brutes a 100 Hz
@@ -461,10 +629,10 @@ class Main(QMainWindow):
         g.addWidget(self.c_v, 0, 0, 1, 2)
         g.addWidget(self.c_i, 1, 0, 1, 2)
         g.addWidget(self.c_p, 2, 0, 1, 2)
-        g.addWidget(self.c_r, 3, 0, 1, 2)
-        g.addWidget(self.c_dp, 4, 0, 1, 2)
-        g.addWidget(self.c_dn, 5, 0, 1, 2)
-        g.addWidget(self.c_t, 6, 0, 1, 2)
+        g.addWidget(self.c_r, 3, 0)
+        g.addWidget(self.c_t, 3, 1)
+        g.addWidget(self.c_dp, 4, 0)
+        g.addWidget(self.c_dn, 4, 1)
         left.addLayout(g)
 
         box_mode = QGroupBox("Mode de charge (estimation)")
@@ -482,29 +650,37 @@ class Main(QMainWindow):
         bl.addWidget(self.lbl_ripple)
         left.addWidget(box_mode)
         left.addStretch(1)
-        lw = QWidget()
-        lw.setLayout(left)
-        lw.setFixedWidth(300)
+        lw_inner = QWidget()
+        lw_inner.setLayout(left)
+        left.setContentsMargins(0, 0, 10, 0)
+        lw = QScrollArea()
+        lw.setWidget(lw_inner)
+        lw.setWidgetResizable(True)
+        lw.setFixedWidth(262)
+        lw.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        lw.setFrameShape(QFrame.NoFrame)
 
         # ---- centre : onglets
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_graph_tab(), "Graphiques")
         self.tabs.addTab(self._build_stats_tab(), "Statistiques")
+        self.tabs.addTab(self._build_trigger_tab(), "Déclenchement")
+        self.tabs.addTab(self._build_offline_tab(), "Hors-ligne")
         self.log = QPlainTextEdit(readOnly=True)
         self.log.setMaximumBlockCount(5000)
         self.tabs.addTab(self.log, "Journal")
 
-        # ---- droite : accumulateurs + reglages
-        right = QVBoxLayout()
-        acc = QGroupBox("Accumulateurs (depuis remise à zéro)")
+        # ---- accumulateurs (colonne gauche) + reglages (onglet)
+        acc = QGroupBox("Compteurs (depuis remise à zéro)")
         al = QGridLayout(acc)
         self.lbl_mah = QLabel("0 mAh")
         self.lbl_wh = QLabel("0 mWh")
         self.lbl_dur = QLabel("00:00")
         self.lbl_sess = QLabel("Session : inactive")
         for l in (self.lbl_mah, self.lbl_wh):
-            l.setStyleSheet("font-size:22px;font-weight:600;font-family:Consolas,monospace;")
-        self.lbl_dur.setStyleSheet("font-size:16px;font-family:Consolas,monospace;")
+            l.setStyleSheet("font-size:17px;font-weight:600;font-family:Consolas,monospace;")
+        self.lbl_dur.setStyleSheet("font-size:14px;font-family:Consolas,monospace;")
+        self.lbl_sess.setWordWrap(True)
         al.addWidget(QLabel("Capacité"), 0, 0)
         al.addWidget(self.lbl_mah, 0, 1)
         al.addWidget(QLabel("Énergie"), 1, 0)
@@ -512,7 +688,7 @@ class Main(QMainWindow):
         al.addWidget(QLabel("Durée"), 2, 0)
         al.addWidget(self.lbl_dur, 2, 1)
         al.addWidget(self.lbl_sess, 3, 0, 1, 2)
-        right.addWidget(acc)
+        left.insertWidget(left.indexOf(box_mode), acc)
 
         sess = QGroupBox("Session de charge / test de batterie")
         sl = QGridLayout(sess)
@@ -530,7 +706,6 @@ class Main(QMainWindow):
         sl.addWidget(self.chk_autostop, 2, 0)
         sl.addWidget(self.sp_stop_s, 2, 1)
         sl.addWidget(self.chk_stop_rec, 3, 0, 1, 2)
-        right.addWidget(sess)
 
         al_box = QGroupBox("Alarmes")
         ag = QGridLayout(al_box)
@@ -549,7 +724,6 @@ class Main(QMainWindow):
         self.chk_beep = QCheckBox("Son")
         self.chk_beep.setChecked(True)
         ag.addWidget(self.chk_beep, len(rows), 0)
-        right.addWidget(al_box)
 
         rec = QGroupBox("Enregistrement")
         rl = QGridLayout(rec)
@@ -565,7 +739,6 @@ class Main(QMainWindow):
         rl.addWidget(self.cb_rec_rate, 0, 1)
         rl.addWidget(self.chk_excel_fr, 1, 0, 1, 2)
         rl.addWidget(self.lbl_rec, 2, 0, 1, 2)
-        right.addWidget(rec)
 
         disp = QGroupBox("Affichage")
         dl = QGridLayout(disp)
@@ -577,21 +750,25 @@ class Main(QMainWindow):
         dl.addWidget(self.cb_smooth, 0, 1)
         dl.addWidget(QLabel("Échantillonnage"), 1, 0)
         dl.addWidget(self.lbl_rate, 1, 1)
-        right.addWidget(disp)
-        right.addStretch(1)
-        right.setContentsMargins(0, 0, 16, 0)
+        sg = QGridLayout()
+        sg.addWidget(sess, 0, 0)
+        sg.addWidget(al_box, 1, 0)
+        sg.addWidget(rec, 0, 1)
+        sg.addWidget(disp, 1, 1, Qt.AlignTop)
+        sg.setColumnStretch(0, 1)
+        sg.setColumnStretch(1, 1)
+        sg.setRowStretch(2, 1)
         rw = QWidget()
-        rw.setLayout(right)
+        rw.setLayout(sg)
         scroll = QScrollArea()
         scroll.setWidget(rw)
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(370)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.tabs.insertTab(4, scroll, "Réglages")
 
         root.addWidget(lw)
         root.addWidget(self.tabs, 1)
-        root.addWidget(scroll)
 
     def _build_graph_tab(self):
         w = QWidget()
@@ -668,6 +845,422 @@ class Main(QMainWindow):
             self.plots[key] = p
         self.update_plots(force=True)
 
+    # ---------------------------------------------------------------- declenchement
+    def _build_trigger_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        warn = QLabel(
+            "Branchez un chargeur compatible sur l'<b>entrée</b> du FNB58. La tension demandée "
+            "sort sur le port de <b>sortie</b> : débranchez ce qui ne la supporte pas. "
+            "Protocoles pilotables par USB (comme le logiciel officiel) : QC 2.0, QC 3.0, "
+            "Huawei FCP, Huawei SCP, Samsung AFC. Le déclenchement USB-PD n'existe pas dans le "
+            "protocole USB de l'appareil (seulement depuis son menu).")
+        warn.setWordWrap(True)
+        warn.setStyleSheet("color:#FFB74D;")
+        v.addWidget(warn)
+
+        single = QGroupBox("Déclenchement unique")
+        g = QGridLayout(single)
+        self.cb_trig_proto = QComboBox()
+        for name, _ in TRIGGER_PROTOCOLS:
+            self.cb_trig_proto.addItem(name)
+        self.cb_trig_volt = QComboBox()
+        self.cb_trig_proto.currentIndexChanged.connect(self._fill_trig_volts)
+        self._fill_trig_volts(0)
+        self.btn_trig = QPushButton("⚡ Déclencher")
+        self.btn_trig.clicked.connect(self.on_trigger_clicked)
+        self.btn_release = QPushButton("Relâcher (retour 5 V)")
+        self.btn_release.clicked.connect(self.on_release_clicked)
+        self.lbl_trig = QLabel("—")
+        self.lbl_trig.setWordWrap(True)
+        self.lbl_trig.setStyleSheet("font-size:15px;font-weight:600;")
+        g.addWidget(QLabel("Protocole"), 0, 0)
+        g.addWidget(self.cb_trig_proto, 0, 1)
+        g.addWidget(QLabel("Tension"), 1, 0)
+        g.addWidget(self.cb_trig_volt, 1, 1)
+        g.addWidget(self.btn_trig, 0, 2)
+        g.addWidget(self.btn_release, 1, 2)
+        g.addWidget(self.lbl_trig, 2, 0, 1, 3)
+        v.addWidget(single)
+
+        plan = QGroupBox("Déclenchement intelligent (plan d'étapes)")
+        pl = QVBoxLayout(plan)
+        self.plan_table = QTableWidget(0, 3)
+        self.plan_table.setHorizontalHeaderLabels(["Protocole", "Tension", "Durée (s)"])
+        self.plan_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.plan_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.plan_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        pl.addWidget(self.plan_table, 1)
+        row = QHBoxLayout()
+        self.sp_step_dur = QSpinBox()
+        self.sp_step_dur.setRange(1, 86400)
+        self.sp_step_dur.setValue(10)
+        self.sp_step_dur.setSuffix(" s")
+        row.addWidget(QLabel("Durée de l'étape"))
+        row.addWidget(self.sp_step_dur)
+        for text, fn in (("Ajouter la sélection", self.plan_add), ("Supprimer", self.plan_del),
+                         ("Monter", lambda: self.plan_move(-1)), ("Descendre", lambda: self.plan_move(1)),
+                         ("Vider", lambda: self.plan_table.setRowCount(0)),
+                         ("Importer…", self.plan_import), ("Exporter…", self.plan_export)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            if text == "Vider":
+                row.addStretch(1)
+                pl.addLayout(row)
+                row = QHBoxLayout()
+            row.addWidget(b)
+        row.addStretch(1)
+        pl.addLayout(row)
+        row2 = QHBoxLayout()
+        self.chk_plan_loop = QCheckBox("Boucler")
+        self.btn_plan_start = QPushButton("▶ Démarrer")
+        self.btn_plan_pause = QPushButton("⏸ Pause")
+        self.btn_plan_stop = QPushButton("■ Arrêter")
+        self.btn_plan_start.clicked.connect(self.plan_start)
+        self.btn_plan_pause.clicked.connect(self.plan_pause)
+        self.btn_plan_stop.clicked.connect(lambda: self.plan_stop("Plan arrêté"))
+        self.lbl_plan = QLabel("Plan inactif")
+        for b in (self.btn_plan_start, self.btn_plan_pause, self.btn_plan_stop):
+            row2.addWidget(b)
+        row2.addWidget(self.chk_plan_loop)
+        row2.addWidget(self.lbl_plan, 1)
+        pl.addLayout(row2)
+        v.addWidget(plan, 1)
+
+        self.trig_target = None       # (nom, mV, tentatives, t_envoi)
+        self.trig_timer = QTimer(self, interval=200, timeout=self._check_trigger)
+        self.plan_timer = QTimer(self, singleShot=True, timeout=self._plan_next)
+        self.plan_idx = -1
+        self.plan_remaining_ms = None
+        return w
+
+    def _fill_trig_volts(self, idx):
+        self.cb_trig_volt.clear()
+        for mv in TRIGGER_PROTOCOLS[idx][1]:
+            self.cb_trig_volt.addItem(f"{fmt_num(mv / 1000, 2)} V", mv)
+        if 9000 in TRIGGER_PROTOCOLS[idx][1]:
+            self.cb_trig_volt.setCurrentIndex(TRIGGER_PROTOCOLS[idx][1].index(9000))
+
+    def _confirm_voltage(self, mv):
+        if mv <= 5500:
+            return True
+        r = QMessageBox.question(
+            self, "Confirmer la tension",
+            f"Demander {fmt_num(mv / 1000, 2)} V ?\n\nTout appareil branché sur la sortie du FNB58 "
+            f"recevra cette tension.")
+        return r == QMessageBox.Yes
+
+    def do_trigger(self, proto, mv, confirm=True):
+        if not self.connected or not self.acq:
+            QMessageBox.warning(self, "Déclenchement", "Aucun appareil connecté.")
+            return False
+        if confirm and not self._confirm_voltage(mv):
+            return False
+        name = TRIGGER_PROTOCOLS[proto][0]
+        self.acq.send_trigger(proto, mv)
+        self.trig_target = [name, mv, 0, time.monotonic(), proto, False]
+        self.trig_timer.start()
+        self.lbl_trig.setStyleSheet("font-size:15px;font-weight:600;color:#FFF176;")
+        self.lbl_trig.setText(f"Négociation {name} {fmt_num(mv / 1000, 2)} V…")
+        self.logmsg(f"Déclenchement : {name} {fmt_num(mv / 1000, 2)} V")
+        return True
+
+    def on_trigger_clicked(self):
+        proto = self.cb_trig_proto.currentIndex()
+        self.do_trigger(proto, self.cb_trig_volt.currentData())
+
+    def on_release_clicked(self):
+        if self.acq:
+            self.acq.send_release()
+        self.trig_timer.stop()
+        self.trig_target = None
+        self.lbl_trig.setStyleSheet("font-size:15px;font-weight:600;")
+        self.lbl_trig.setText("Relâché — retour à 5 V")
+        self.logmsg("Déclenchement relâché")
+
+    def _vbus_now(self):
+        if not self.recent:
+            return None
+        return float(np.mean([r[C_V] for r in list(self.recent)[-25:]]))
+
+    def _check_trigger(self):
+        if not self.trig_target:
+            self.trig_timer.stop()
+            return
+        name, mv, tries, t0, proto, confirmed = self.trig_target
+        v = self._vbus_now()
+        target = mv / 1000
+        tol = max(0.3, 0.05 * target)
+        if v is not None and abs(v - target) <= tol and time.monotonic() - t0 > 0.4:
+            extra = " (confirmé par l'appareil)" if confirmed else ""
+            self._trigger_finished(True, f"Réussi : {name} — VBUS {fmt_num(v, 2)} V{extra}")
+        elif time.monotonic() - t0 > 4.0:
+            if confirmed:
+                self._trigger_finished(True, f"Accepté par l'appareil, mais VBUS = {fmt_num(v or 0, 2)} V "
+                                             f"(attendu {fmt_num(target, 2)} V)")
+            else:
+                self._trigger_failed(f"VBUS reste à {fmt_num(v or 0, 2)} V")
+
+    def on_trig_result(self, ok):
+        if not self.trig_target:
+            return
+        if ok:
+            self.trig_target[5] = True
+        else:
+            self._trigger_failed("refusé par l'appareil")
+
+    def _trigger_failed(self, why):
+        name, mv, tries, t0, proto, _ = self.trig_target
+        if tries < 2:
+            self.trig_target = [name, mv, tries + 1, time.monotonic(), proto, False]
+            self.acq.send_trigger(proto, mv)
+            self.logmsg(f"Échec ({why}) — nouvel essai {tries + 2}/3")
+            return
+        self._trigger_finished(False, f"Échec : {name} {fmt_num(mv / 1000, 2)} V ({why}). "
+                                      f"Le chargeur supporte-t-il ce protocole ?")
+
+    def _trigger_finished(self, ok, text):
+        self.trig_timer.stop()
+        self.trig_target = None
+        color = "#81C784" if ok else "#E57373"
+        self.lbl_trig.setStyleSheet(f"font-size:15px;font-weight:600;color:{color};")
+        self.lbl_trig.setText(text)
+        self.logmsg(text)
+
+    # ---- plan
+    def plan_add(self):
+        proto = self.cb_trig_proto.currentIndex()
+        mv = self.cb_trig_volt.currentData()
+        self._plan_add_row(proto, mv, self.sp_step_dur.value())
+
+    def _plan_add_row(self, proto, mv, dur):
+        r = self.plan_table.rowCount()
+        self.plan_table.insertRow(r)
+        it = QTableWidgetItem(TRIGGER_PROTOCOLS[proto][0])
+        it.setData(Qt.UserRole, proto)
+        self.plan_table.setItem(r, 0, it)
+        it = QTableWidgetItem(f"{fmt_num(mv / 1000, 2)} V")
+        it.setData(Qt.UserRole, mv)
+        self.plan_table.setItem(r, 1, it)
+        self.plan_table.setItem(r, 2, QTableWidgetItem(str(dur)))
+
+    def _plan_rows(self):
+        out = []
+        for r in range(self.plan_table.rowCount()):
+            out.append((self.plan_table.item(r, 0).data(Qt.UserRole),
+                        self.plan_table.item(r, 1).data(Qt.UserRole),
+                        int(self.plan_table.item(r, 2).text())))
+        return out
+
+    def plan_del(self):
+        for r in sorted({i.row() for i in self.plan_table.selectedIndexes()}, reverse=True):
+            self.plan_table.removeRow(r)
+
+    def plan_move(self, d):
+        r = self.plan_table.currentRow()
+        rows = self._plan_rows()
+        if r < 0 or not 0 <= r + d < len(rows):
+            return
+        rows[r], rows[r + d] = rows[r + d], rows[r]
+        self.plan_table.setRowCount(0)
+        for row in rows:
+            self._plan_add_row(*row)
+        self.plan_table.selectRow(r + d)
+
+    def plan_export(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Exporter le plan", os.path.join(
+            os.path.expanduser("~"), "Documents", "plan_declenchement.json"), "JSON (*.json)")
+        if path:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump([{"protocole": TRIGGER_PROTOCOLS[p][0], "mV": mv, "duree_s": d}
+                           for p, mv, d in self._plan_rows()], f, ensure_ascii=False, indent=1)
+            self.logmsg(f"Plan exporté : {path}")
+
+    def plan_import(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Importer un plan", os.path.join(
+            os.path.expanduser("~"), "Documents"), "JSON (*.json)")
+        if not path:
+            return
+        try:
+            names = [n for n, _ in TRIGGER_PROTOCOLS]
+            steps = json.load(open(path, encoding="utf-8"))
+            self.plan_table.setRowCount(0)
+            for s in steps:
+                p = names.index(s["protocole"])
+                if int(s["mV"]) not in TRIGGER_PROTOCOLS[p][1]:
+                    raise ValueError(f"tension {s['mV']} mV invalide pour {s['protocole']}")
+                self._plan_add_row(p, int(s["mV"]), int(s["duree_s"]))
+            self.logmsg(f"Plan importé : {len(steps)} étapes")
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Importer", f"Plan invalide : {e}")
+
+    def plan_start(self):
+        if self.plan_remaining_ms is not None:          # reprise apres pause
+            self.plan_timer.start(self.plan_remaining_ms)
+            self.plan_remaining_ms = None
+            self.lbl_plan.setText(f"Étape {self.plan_idx + 1} (reprise)")
+            self.logmsg("Plan repris")
+            return
+        rows = self._plan_rows()
+        if not rows:
+            return
+        top = max(mv for _, mv, _ in rows)
+        if not self._confirm_voltage(top):
+            return
+        self.plan_idx = -1
+        self.logmsg("Plan démarré")
+        self._plan_next()
+
+    def _plan_next(self):
+        rows = self._plan_rows()
+        self.plan_idx += 1
+        if self.plan_idx >= len(rows):
+            if self.chk_plan_loop.isChecked() and rows:
+                self.plan_idx = 0
+            else:
+                self.plan_stop("Plan terminé")
+                return
+        p, mv, d = rows[self.plan_idx]
+        self.plan_table.selectRow(self.plan_idx)
+        if not self.do_trigger(p, mv, confirm=False):
+            self.plan_stop("Plan interrompu (appareil déconnecté)")
+            return
+        self.lbl_plan.setText(f"Étape {self.plan_idx + 1}/{len(rows)} : "
+                              f"{TRIGGER_PROTOCOLS[p][0]} {fmt_num(mv / 1000, 2)} V pendant {d} s")
+        self.plan_timer.start(d * 1000)
+
+    def plan_pause(self):
+        if self.plan_timer.isActive():
+            self.plan_remaining_ms = max(1, self.plan_timer.remainingTime())
+            self.plan_timer.stop()
+            self.lbl_plan.setText(f"En pause à l'étape {self.plan_idx + 1}")
+            self.logmsg("Plan en pause")
+
+    def plan_stop(self, text):
+        was = self.plan_timer.isActive() or self.plan_remaining_ms is not None or self.plan_idx >= 0
+        self.plan_timer.stop()
+        self.plan_remaining_ms = None
+        self.plan_idx = -1
+        self.lbl_plan.setText(text)
+        if was:
+            self.on_release_clicked()
+            self.logmsg(text)
+
+    # ---------------------------------------------------------------- hors-ligne
+    def _build_offline_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        expl = QLabel("Récupère la courbe enregistrée <b>hors-ligne</b> dans la mémoire du FNB58 "
+                      "(enregistrement lancé depuis l'écran de l'appareil, sans PC). "
+                      "L'appareil stocke la tension et le courant.")
+        expl.setWordWrap(True)
+        v.addWidget(expl)
+        row = QHBoxLayout()
+        self.btn_import = QPushButton("⇩ Importer depuis l'appareil")
+        self.btn_import.clicked.connect(self.on_import_clicked)
+        self.prog_import = QProgressBar()
+        self.prog_import.setRange(0, 100)
+        self.prog_import.setValue(0)
+        self.btn_off_csv = QPushButton("Exporter CSV")
+        self.btn_off_csv.clicked.connect(self.export_offline_csv)
+        self.btn_off_csv.setEnabled(False)
+        row.addWidget(self.btn_import)
+        row.addWidget(self.prog_import, 1)
+        row.addWidget(self.btn_off_csv)
+        v.addLayout(row)
+        self.lbl_off = QLabel("Aucun enregistrement importé.")
+        self.lbl_off.setWordWrap(True)
+        self.lbl_off.setStyleSheet("font-family:Consolas,monospace;")
+        v.addWidget(self.lbl_off)
+        self.off_glw = pg.GraphicsLayoutWidget()
+        self.off_glw.setBackground("#14181d")
+        self.off_curves = {}
+        first = None
+        for n, (key, label, col) in enumerate((("V", "Tension (V)", COLORS["V"]),
+                                               ("I", "Courant (A)", COLORS["I"]),
+                                               ("P", "Puissance (W)", COLORS["P"]))):
+            p = self.off_glw.addPlot(row=n, col=0, axisItems={"bottom": TimeAxis("bottom")})
+            p.setLabel("left", label)
+            p.showGrid(x=True, y=True, alpha=0.18)
+            p.getAxis("left").setWidth(60)
+            p.getAxis("left").enableAutoSIPrefix(False)
+            p.setDownsampling(auto=True, mode="peak")
+            p.setClipToView(True)
+            if first is None:
+                first = p
+            else:
+                p.setXLink(first)
+            self.off_curves[key] = p.plot(pen=pg.mkPen(col, width=1.4))
+        v.addWidget(self.off_glw, 1)
+        self.offline = None            # (t, V, I) np arrays
+        return w
+
+    def on_import_clicked(self):
+        if not self.connected or not self.acq:
+            QMessageBox.warning(self, "Importer", "Aucun appareil connecté.")
+            return
+        if self.offline is not None and QMessageBox.question(
+                self, "Importer", "L'enregistrement importé actuel sera remplacé. Continuer ?") \
+                != QMessageBox.Yes:
+            return
+        self.btn_import.setEnabled(False)
+        self.prog_import.setValue(0)
+        self.lbl_off.setText("Lecture de l'enregistrement…")
+        self.logmsg("Import hors-ligne demandé")
+        self.acq.start_import()
+
+    def on_rec_progress(self, got, total):
+        self.prog_import.setValue(int(100 * got / total) if total else 0)
+        self.lbl_off.setText(f"Transfert : {got} / {total} points…")
+
+    def on_rec_failed(self, why):
+        self.btn_import.setEnabled(True)
+        self.lbl_off.setText(f"Échec de l'import : {why}")
+        self.logmsg(f"Import hors-ligne échoué : {why}")
+
+    def on_rec_done(self, arr, rate):
+        self.btn_import.setEnabled(True)
+        if len(arr) == 0:
+            self.prog_import.setValue(0)
+            self.lbl_off.setText("Aucune donnée enregistrée dans l'appareil.")
+            self.logmsg("Import : aucune donnée enregistrée dans l'appareil")
+            return
+        self.prog_import.setValue(100)
+        t = np.arange(len(arr)) / rate
+        V, I = arr[:, 0], arr[:, 1]
+        P = V * I
+        self.offline = (t, V, I, rate)
+        for key, y in (("V", V), ("I", I), ("P", P)):
+            self.off_curves[key].setData(t, y)
+        dt = 1.0 / rate
+        mah = float(np.sum(I)) * dt / 3.6
+        mwh = float(np.sum(P)) * dt / 3.6
+        self.lbl_off.setText(
+            f"{len(arr)} points à {fmt_num(rate, 2)} éch/s — durée {fmt_dur(len(arr) * dt)}\n"
+            f"Tension {fmt_num(V.min(), 3)} → {fmt_num(V.max(), 3)} V   "
+            f"Courant max {fmt_num(I.max(), 3)} A   Puissance max {fmt_num(P.max(), 2)} W\n"
+            f"Capacité {fmt_num(mah, 1)} mAh   Énergie {fmt_num(mwh / 1000, 4)} Wh")
+        self.btn_off_csv.setEnabled(True)
+        self.logmsg(f"Import hors-ligne : {len(arr)} points, {fmt_num(mah, 1)} mAh")
+
+    def export_offline_csv(self):
+        if self.offline is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Exporter l'enregistrement", os.path.join(
+            os.path.expanduser("~"), "Documents",
+            f"FNB58_horsligne_{datetime.now():%Y-%m-%d_%H-%M-%S}.csv"), "CSV (*.csv)")
+        if not path:
+            return
+        t, V, I, rate = self.offline
+        delim = ";" if self.chk_excel_fr.isChecked() else ","
+        f = self._csv_fmt
+        with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+            wr = csv.writer(fh, delimiter=delim)
+            wr.writerow(["Temps (s)", "Tension (V)", "Courant (A)", "Puissance (W)"])
+            for k in range(len(t)):
+                wr.writerow([f(t[k], 3), f(V[k], 5), f(I[k], 5), f(V[k] * I[k], 4)])
+        self.logmsg(f"Enregistrement hors-ligne exporté : {path}")
+
     def _build_stats_tab(self):
         self.stats = QTableWidget(6, 4)
         self.stats.setHorizontalHeaderLabels(["Minimum", "Maximum", "Moyenne", "Actuel"])
@@ -688,6 +1281,10 @@ class Main(QMainWindow):
         self.acq.samples.connect(self.on_samples)
         self.acq.status.connect(self.on_status)
         self.acq.info.connect(self.logmsg)
+        self.acq.rec_progress.connect(self.on_rec_progress)
+        self.acq.rec_done.connect(self.on_rec_done)
+        self.acq.rec_failed.connect(self.on_rec_failed)
+        self.acq.trig_result.connect(self.on_trig_result)
         self.acq.start()
 
     def toggle_demo(self, on):
@@ -702,6 +1299,10 @@ class Main(QMainWindow):
         self.lbl_status.setStyleSheet(f"font-weight:600;padding:0 10px;color:{color};")
         if not ok:
             self.logmsg(text)
+            if hasattr(self, "plan_timer") and (self.plan_timer.isActive() or self.plan_remaining_ms is not None):
+                self.plan_stop("Plan interrompu (appareil déconnecté)")
+            if hasattr(self, "trig_timer") and self.trig_target:
+                self._trigger_finished(False, "Interrompu : appareil déconnecté")
 
     def logmsg(self, text):
         self.log.appendPlainText(f"{datetime.now():%H:%M:%S}  {text}")
@@ -1056,6 +1657,11 @@ class Main(QMainWindow):
         geo = s.value("geometry")
         if geo is not None:
             self.restoreGeometry(geo)
+            avail = QApplication.primaryScreen().availableGeometry()
+            if self.width() > avail.width() or self.height() > avail.height():
+                self.resize(min(self.width(), int(avail.width() * 0.94)),
+                            min(self.height(), int(avail.height() * 0.9)))
+                self.move(avail.topLeft())
 
     def _save_settings(self):
         s = self.settings

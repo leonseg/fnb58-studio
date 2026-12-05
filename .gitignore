@@ -5,3 +5,4 @@ __pycache__/
 test_out/
 selftest.*
 real.png
+*.png
