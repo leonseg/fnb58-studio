@@ -1160,6 +1160,7 @@ def plot_tag(p, text):
     tag = pg.TextItem(text, color=T["text_2"], anchor=(0, 0), fill=qcolor(T["plot_bg"], 0.85))
     tag.setFont(ui_font(9))
     tag.setParentItem(p.vb)
+    tag.setZValue(1000)                      # au-dessus des courbes
     tag.setPos(6, 4)
     tag.setAcceptedMouseButtons(Qt.NoButton)
     return tag
@@ -1821,8 +1822,9 @@ class Main(QMainWindow):
         self.cb_smooth.currentIndexChanged.connect(self._sync_smooth_actions)
         self._sync_smooth_actions()
         m.addSeparator()
-        self.act_panel = act("Panneau Mesures", self.left_panel.setVisible, checkable=True)
+        self.act_panel = act("Panneau Mesures", checkable=True)
         self.act_panel.setChecked(True)
+        self.act_panel.toggled.connect(self.left_panel.setVisible)
         m.addAction(self.act_panel)
         self.act_journal = act("Journal", lambda: self.tabs.setCurrentWidget(self.journal_page),
                                "Ctrl+J")
