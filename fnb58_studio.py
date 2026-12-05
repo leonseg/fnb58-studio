@@ -1000,6 +1000,8 @@ QPushButton:disabled { color:#5b6672; }
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         g.addWidget(hint, 4, 0, 1, 3, Qt.AlignBottom)
+        # details ouverts : ils contiennent deja cette info, on rend la place au plan
+        self.btn_trig_info.toggled.connect(lambda on: hint.setVisible(not on))
         g.setColumnStretch(2, 1)
         g.setRowStretch(4, 1)
         top.addWidget(single, 5)
