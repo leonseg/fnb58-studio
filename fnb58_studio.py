@@ -527,14 +527,16 @@ class ValueCard(QFrame):
         self.u = QLabel(unit)
         self.u.setAlignment(Qt.AlignLeft | Qt.AlignBottom)
         self.u.setMinimumWidth(24 if big else 20)
+        # sous-texte (ex. mA, « circuit ouvert ») a gauche de la valeur, sur la meme ligne :
+        # aucune hauteur ajoutee a la colonne de gauche
         self.sub = QLabel("")
-        self.sub.setAlignment(Qt.AlignRight)
+        self.sub.setAlignment(Qt.AlignLeft | Qt.AlignBottom)
         self.sub.setVisible(False)
         lay.addWidget(self.t, 0, 0, 1, 2)
         lay.addWidget(self.badge, 0, 2, Qt.AlignRight)
-        lay.addWidget(self.v, 1, 0, 1, 2)
+        lay.addWidget(self.sub, 1, 0)
+        lay.addWidget(self.v, 1, 1)
         lay.addWidget(self.u, 1, 2)
-        lay.addWidget(self.sub, 2, 0, 1, 3)
         lay.setColumnStretch(0, 1)
         self._restyle()
 
@@ -555,7 +557,8 @@ class ValueCard(QFrame):
                              f"font-family:Consolas,monospace;background:transparent;")
         self.u.setStyleSheet(f"color:{c};font-size:{us}px;font-family:Consolas,monospace;"
                              f"padding-bottom:{2 if self.big else 1}px;background:transparent;")
-        self.sub.setStyleSheet("color:#6b7785;font-size:11px;background:transparent;")
+        self.sub.setStyleSheet(f"color:#6b7785;font-size:11px;background:transparent;"
+                               f"padding-bottom:{5 if self.big else 3}px;")
         self.badge.setVisible(self._alarm)
 
     def set(self, x, sub=None):
@@ -766,8 +769,12 @@ class Main(QMainWindow):
         self.c_dp = ValueCard("D+", "V", COLORS["DP"], 3)
         self.c_dn = ValueCard("D−", "V", COLORS["DN"], 3)
         self.c_t = ValueCard("Température", "°C", COLORS["T"], 1)
+        self.c_r.setToolTip("Résistance de charge apparente R = V / I "
+                            "(« à vide » : courant < 5 mA, circuit ouvert)")
         g = QGridLayout()
         g.setSpacing(6)
+        g.setColumnStretch(0, 1)
+        g.setColumnStretch(1, 1)
         g.addWidget(self.c_v, 0, 0, 1, 2)
         g.addWidget(self.c_i, 1, 0, 1, 2)
         g.addWidget(self.c_p, 2, 0, 1, 2)
@@ -788,6 +795,8 @@ class Main(QMainWindow):
         self.lbl_ripple = QLabel("Ondulation : —")
         self.lbl_ripple.setStyleSheet("color:#9aa5b1;")
         self.lbl_ripple.setWordWrap(True)
+        self.lbl_ripple.setToolTip("Ondulation de VBUS : écart crête-à-crête (max − min) "
+                                   "sur la dernière seconde")
         bl.addWidget(self.lbl_level)
         bl.addWidget(self.lbl_proto)
         bl.addWidget(self.lbl_ripple)
@@ -1098,6 +1107,8 @@ class Main(QMainWindow):
         # en direct, update_plots rafraichit deja ; fige, suivre le zoom / deplacement
         if self.paused:
             self._refresh_view()
+            if self._cursor_pos is not None:
+                self._mouse_moved(self._cursor_pos)
 
     @staticmethod
     def _html_box(body):
@@ -1110,7 +1121,12 @@ class Main(QMainWindow):
         data = self._plot_data
         first = next(iter(self.plots.values()))
         x0, x1 = first.vb.viewRange()[0]
-        vis = data[(data[:, C_T] >= x0) & (data[:, C_T] <= x1)] if len(data) else data
+        if len(data):                       # temps croissant : tranche par recherche binaire
+            t = data[:, C_T]
+            vis = data[int(np.searchsorted(t, x0, side="left")):
+                       int(np.searchsorted(t, x1, side="right"))]
+        else:
+            vis = data
         auto = self.chk_auto_y.isChecked() or self._y_once
         if len(vis):
             self._y_once = False
@@ -1947,7 +1963,7 @@ class Main(QMainWindow):
                 c.set_stale()
             self.lbl_level.setText("⚡ —")
             self.lbl_proto.setText("D+/D− : —")
-            self.lbl_ripple.setText("Ondulation VBUS : —")
+            self.lbl_ripple.setText("Ondulation : —")
             self._style_counters(True)
         else:
             self._style_counters(False)
@@ -1961,13 +1977,13 @@ class Main(QMainWindow):
             self.c_v.set(v)
             self.c_i.set(i, f"{fmt_num(i * 1000, 1)} mA")
             self.c_p.set(p)
-            self.c_r.set(v / i if i > 0.005 else float("inf"), "" if i > 0.005 else "circuit ouvert")
+            self.c_r.set(v / i if i > 0.005 else float("inf"), "" if i > 0.005 else "à vide")
             self.c_dp.set(m[C_DP])
             self.c_dn.set(m[C_DN])
             self.c_t.set(m[C_TEMP])
             last1s = np.array(list(self.recent)[-100:])
             rip = (last1s[:, C_V].max() - last1s[:, C_V].min()) * 1000
-            self.lbl_ripple.setText(f"Ondulation VBUS (1 s, crête-à-crête) : {fmt_num(rip, 0)} mV")
+            self.lbl_ripple.setText(f"Ondulation : {fmt_num(rip, 0)} mV c.-à-c. (1 s)")
             level, proto = guess_charge_mode(v, i, m[C_DP], m[C_DN])
             self.lbl_level.setText("⚡ " + level)
             self.lbl_proto.setText("D+/D− : " + proto)
