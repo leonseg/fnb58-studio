@@ -588,7 +588,7 @@ def _ui_assets():
 LOG_LEVELS = [
     ("alarm", ("ALARME",), "#FF8A80", True),
     ("warn", ("nouvel essai", "Déconnecté", "Connexion perdue", "Interrompu", "interrompu",
-              "mais VBUS", "Paquet inconnu"), "#FFD180", False),
+              "mais VBUS", "Paquet inconnu", "aucune donnée"), "#FFD180", False),
     ("error", ("Échec", "échoué", "Erreur", "Impossible", "invalide", "refusé"), "#FF9E80", False),
     ("ok", ("Réussi", "Connecté", "Accepté", "terminé", "exporté", "Export :", "enregistrée",
             "importé", "Import hors-ligne :", "Fin de charge"), "#A5D6A7", False),
@@ -1586,13 +1586,20 @@ class Main(QMainWindow):
         v.addWidget(self.log, 1)
         if not hasattr(self, "_log_entries"):
             self._log_entries = deque(maxlen=5000)
+            self._log_alarms = 0
         self._log_update_count()
         return page
 
     def logmsg(self, text):
         if not hasattr(self, "_log_entries"):
             self._log_entries = deque(maxlen=5000)
+            self._log_alarms = 0
         line = (f"{datetime.now():%H:%M:%S}", str(text))
+        # compteur d'alarmes tenu a jour sans reparcourir tout le journal
+        if len(self._log_entries) == self._log_entries.maxlen                 and log_level(self._log_entries[0][1])[0] == "alarm":
+            self._log_alarms -= 1
+        if log_level(line[1])[0] == "alarm":
+            self._log_alarms += 1
         self._log_entries.append(line)
         if hasattr(self, "log") and self._log_visible(line[1]):
             self._log_append(*line)
@@ -1618,7 +1625,7 @@ class Main(QMainWindow):
 
     def _log_update_count(self):
         n = len(self._log_entries)
-        al = sum(1 for _, t in self._log_entries if log_level(t)[0] == "alarm")
+        al = self._log_alarms
         self.lbl_log_count.setText(f"{n} événement{'s' if n > 1 else ''}"
                                    + (f" · {al} alarme{'s' if al > 1 else ''}" if al else ""))
 
@@ -1640,6 +1647,7 @@ class Main(QMainWindow):
 
     def _log_clear(self):
         self._log_entries.clear()
+        self._log_alarms = 0
         self.log.clear()
         self._log_update_count()
 
