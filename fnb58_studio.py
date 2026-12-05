@@ -427,15 +427,23 @@ def fmt_num(x, dec):
     return f"{x:.{dec}f}".replace(".", ",")
 
 
+def fmt_t(s, tenths=True):
+    """Temps de graphique : mm:ss (ou h:mm:ss), avec dixiemes optionnels."""
+    base = fmt_dur(s)
+    if not tenths:
+        return base
+    return f"{base},{int((max(0.0, s) % 1) * 10)}"
+
+
 class TimeAxis(pg.AxisItem):
     def tickStrings(self, values, scale, spacing):
-        out = []
-        for v in values:
-            if spacing < 1:
-                out.append(f"{v:.1f}".replace(".", ",") + " s")
-            else:
-                out.append(fmt_dur(v))
-        return out
+        return [fmt_t(v, tenths=spacing < 1) for v in values]
+
+
+class FrAxis(pg.AxisItem):
+    """Axe de valeurs avec virgule decimale."""
+    def tickStrings(self, values, scale, spacing):
+        return [s.replace(".", ",") for s in super().tickStrings(values, scale, spacing)]
 
 
 def guess_charge_mode(v, i, dp, dn):
@@ -489,45 +497,130 @@ def guess_charge_mode(v, i, dp, dn):
 
 # ----------------------------------------------------------------------------- widgets
 class ValueCard(QFrame):
-    def __init__(self, title, unit, color, dec):
+    """Carte de mesure : titre, valeur (chiffres + unite), sous-texte optionnel.
+
+    Etats : normal, alarme (fond rouge + badge), perime (appareil absent : « — » grise).
+    `self.v` ne contient que les chiffres ; l'unite est dans `self.u`.
+    """
+    DIM = "#5b6672"
+
+    def __init__(self, title, unit, color, dec, big=False):
         super().__init__()
         self.dec = dec
         self.unit = unit
-        self.setObjectName("card")
-        self.setStyleSheet(
-            f"#card{{background:#1e2329;border-radius:10px;border-left:5px solid {color};}}")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 3, 8, 3)
-        lay.setSpacing(0)
-        self.t = QLabel(title)
-        self.t.setStyleSheet("color:#9aa5b1;font-size:11px;")
-        self.v = QLabel("—")
-        self.v.setStyleSheet(f"color:{color};font-size:21px;font-weight:600;font-family:Consolas,monospace;")
-        self.sub = QLabel("")
-        self.sub.setStyleSheet("color:#6b7785;font-size:11px;")
-        lay.addWidget(self.t)
-        lay.addWidget(self.v)
-        lay.addWidget(self.sub)
-        self.sub.setVisible(False)
-        self._alarm = False
         self.color = color
+        self.big = big
+        self._alarm = False
+        self._stale = True
+        self.setObjectName("card")
+        lay = QGridLayout(self)
+        lay.setContentsMargins(10, 4 if big else 3, 10, 4 if big else 3)
+        lay.setHorizontalSpacing(4)
+        lay.setVerticalSpacing(0)
+        self.t = QLabel(title)
+        self.badge = QLabel("⚠ ALARME")
+        self.badge.setStyleSheet("color:#ffcdd2;background:#c62828;border-radius:4px;"
+                                 "font-size:10px;font-weight:700;padding:0 4px;")
+        self.badge.setVisible(False)
+        self.v = QLabel("—")
+        self.v.setAlignment(Qt.AlignRight | Qt.AlignBottom)
+        self.u = QLabel(unit)
+        self.u.setAlignment(Qt.AlignLeft | Qt.AlignBottom)
+        self.u.setMinimumWidth(24 if big else 20)
+        self.sub = QLabel("")
+        self.sub.setAlignment(Qt.AlignRight)
+        self.sub.setVisible(False)
+        lay.addWidget(self.t, 0, 0, 1, 2)
+        lay.addWidget(self.badge, 0, 2, Qt.AlignRight)
+        lay.addWidget(self.v, 1, 0, 1, 2)
+        lay.addWidget(self.u, 1, 2)
+        lay.addWidget(self.sub, 2, 0, 1, 3)
+        lay.setColumnStretch(0, 1)
+        self._restyle()
+
+    def _restyle(self):
+        c = self.DIM if self._stale else self.color
+        if self._alarm:
+            frame = (f"#card{{background:#4a1a1f;border:1px solid #e57373;border-radius:10px;"
+                     f"border-left:5px solid #ff5252;}}")
+            title_c = "#ffcdd2"
+        else:
+            frame = (f"#card{{background:#1e2329;border:1px solid #1e2329;border-radius:10px;"
+                     f"border-left:5px solid {'#2f3742' if self._stale else self.color};}}")
+            title_c = "#9aa5b1"
+        self.setStyleSheet(frame)
+        vs, us = (25, 17) if self.big else (18, 14)
+        self.t.setStyleSheet(f"color:{title_c};font-size:11px;background:transparent;")
+        self.v.setStyleSheet(f"color:{c};font-size:{vs}px;font-weight:600;"
+                             f"font-family:Consolas,monospace;background:transparent;")
+        self.u.setStyleSheet(f"color:{c};font-size:{us}px;font-family:Consolas,monospace;"
+                             f"padding-bottom:{2 if self.big else 1}px;background:transparent;")
+        self.sub.setStyleSheet("color:#6b7785;font-size:11px;background:transparent;")
+        self.badge.setVisible(self._alarm)
 
     def set(self, x, sub=None):
+        if self._stale:
+            self._stale = False
+            self._restyle()
         if x is None or (isinstance(x, float) and not math.isfinite(x)):
             self.v.setText("—")
         else:
-            self.v.setText(f"{fmt_num(x, self.dec)} {self.unit}")
+            self.v.setText(fmt_num(x, self.dec))
         if sub is not None:
             self.sub.setText(sub)
             self.sub.setVisible(bool(sub))
+
+    def set_stale(self):
+        """Appareil absent / plus de donnees : pas de valeur figee trompeuse."""
+        if self._stale and not self._alarm:
+            return
+        self.v.setText("—")
+        self.sub.setText("")              # garde la hauteur de la carte (pas de saut de mise en page)
+        self._alarm = False
+        self._stale = True
+        self._restyle()
 
     def alarm(self, on):
         if on == self._alarm:
             return
         self._alarm = on
-        bg = "#5a1e22" if on else "#1e2329"
-        self.setStyleSheet(
-            f"#card{{background:{bg};border-radius:10px;border-left:5px solid {self.color};}}")
+        self._restyle()
+
+
+class PlotArea(pg.GraphicsLayoutWidget):
+    """Zone de graphiques : signale la sortie de la souris (pour cacher le curseur) et
+    affiche un badge d'etat (ex. « Affichage fige ») dans le coin superieur droit."""
+    mouse_left = Signal()
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.badge = QLabel(self)
+        self.badge.setStyleSheet("background:#7a5c00;color:#fff3c4;font-weight:600;"
+                                 "border-radius:5px;padding:3px 10px;")
+        self.badge.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.badge.hide()
+
+    def set_badge(self, text):
+        if not text:
+            self.badge.hide()
+            return
+        self.badge.setText(text)
+        self.badge.adjustSize()
+        self._place_badge()
+        self.badge.show()
+        self.badge.raise_()
+
+    def _place_badge(self):
+        self.badge.move(self.width() - self.badge.width() - 14, 6)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "badge"):        # appele des le constructeur de GraphicsView
+            self._place_badge()
+
+    def leaveEvent(self, e):
+        self.mouse_left.emit()
+        super().leaveEvent(e)
 
 
 def dspin(lo, hi, val, dec, step, suffix):
@@ -586,28 +679,77 @@ class Main(QMainWindow):
     def _build_ui(self):
         tb = QToolBar("Actions")
         tb.setMovable(False)
+        tb.setObjectName("mainToolbar")
+        tb.setStyleSheet(
+            "QToolBar#mainToolbar QToolButton { padding:5px 9px; }"
+            "QToolBar#mainToolbar QToolButton#tbRec:checked { background:#c62828; color:#ffffff; }"
+            "QToolBar#mainToolbar QToolButton#tbPause:checked { background:#7a5c00; color:#fff3c4; }"
+            "QToolBar#mainToolbar QToolButton#tbDemo:checked { background:#16465a; color:#b3e5fc; }"
+            "QToolBar#mainToolbar::separator { background:#2f3742; width:1px; margin:6px 5px; }")
         self.addToolBar(tb)
         self.lbl_status = QLabel("…")
         self.lbl_status.setStyleSheet("font-weight:600;padding:0 10px;")
+        self.lbl_status.setMaximumWidth(330)
         tb.addWidget(self.lbl_status)
+        # indicateur d'enregistrement (point rouge clignotant + duree + lignes)
+        self.lbl_rec_ind = QLabel()
+        self.lbl_rec_ind.setFixedWidth(165)
+        self.lbl_rec_ind.setStyleSheet(
+            "background:#3a1418;border:1px solid #c62828;border-radius:6px;padding:3px 8px;"
+            "color:#ffcdd2;font-weight:700;font-family:Consolas,monospace;")
+        self.lbl_rec_ind.setToolTip("Enregistrement CSV en cours (durée · lignes écrites)")
+        self._rec_ind_act = tb.addWidget(self.lbl_rec_ind)
+        self._rec_ind_act.setVisible(False)
+        self._rec_ui_t0 = None
+        self._rec_blink = False
         sp = QWidget()
         sp.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(sp)
 
         self.act_rec = QAction("● Enregistrer", self, checkable=True, triggered=self.toggle_record)
         self.act_rec.setShortcut(QKeySequence("Ctrl+R"))
-        self.act_pause = QAction("⏸ Figer", self, checkable=True, triggered=self.toggle_pause)
+        self.act_pause = QAction("❚❚ Figer", self, checkable=True, triggered=self.toggle_pause)
         self.act_pause.setShortcut(QKeySequence("Space"))
         self.act_reset = QAction("↺ Zéro compteurs", self, triggered=lambda: self.reset_counters(True))
         self.act_reset.setShortcut(QKeySequence("Ctrl+Z"))
-        self.act_clear = QAction("Effacer graphe", self, triggered=self.clear_graph)
-        self.act_exp = QAction("Exporter CSV", self, triggered=self.export_csv)
+        self.act_clear = QAction("⌫ Effacer", self, triggered=self.clear_graph)
+        self.act_clear.setShortcut(QKeySequence("Ctrl+Shift+Del"))
+        self.act_exp = QAction("⇩ CSV", self, triggered=self.export_csv)
         self.act_exp.setShortcut(QKeySequence("Ctrl+E"))
-        self.act_png = QAction("Capture PNG", self, triggered=self.export_png)
+        self.act_png = QAction("▣ PNG", self, triggered=self.export_png)
+        self.act_png.setShortcut(QKeySequence("Ctrl+P"))
         self.act_demo = QAction("Démo", self, checkable=True, triggered=self.toggle_demo)
-        for a in (self.act_rec, self.act_pause, self.act_reset, self.act_clear, self.act_exp,
-                  self.act_png, self.act_demo):
+        tips = {
+            self.act_rec: ("Enregistrer les mesures dans un fichier CSV (cliquer à nouveau pour "
+                           "arrêter)", "Ctrl+R"),
+            self.act_pause: ("Figer / reprendre l'affichage des graphiques "
+                             "(l'acquisition continue)", "Espace"),
+            self.act_reset: ("Remettre à zéro les compteurs mAh / Wh / durée et les statistiques",
+                             "Ctrl+Z"),
+            self.act_clear: ("Effacer l'historique des graphiques", "Ctrl+Maj+Suppr"),
+            self.act_exp: ("Exporter les données du graphique en CSV", "Ctrl+E"),
+            self.act_png: ("Capture d'écran de la fenêtre en PNG", "Ctrl+P"),
+            self.act_demo: ("Mode démo : données simulées, sans appareil "
+                            "(remet les compteurs et le graphique à zéro)", None),
+        }
+        for a, (tip, key) in tips.items():
+            a.setToolTip(f"{tip}  [{key}]" if key else tip)
+        groups = ((self.act_rec, "tbRec"), (self.act_pause, "tbPause"), None,
+                  (self.act_reset, None), (self.act_clear, None), None,
+                  (self.act_exp, None), (self.act_png, None), None, (self.act_demo, "tbDemo"))
+        for item in groups:
+            if item is None:
+                tb.addSeparator()
+                continue
+            a, name = item
             tb.addAction(a)
+            if name:
+                tb.widgetForAction(a).setObjectName(name)
+        # toggle_record / toggle_pause reecrivent le texte : resynchroniser apres eux
+        self.act_rec.triggered.connect(self._sync_toolbar)
+        self.act_pause.triggered.connect(self._sync_toolbar)
+        self.rec_ind_timer = QTimer(self, interval=500, timeout=self._sync_toolbar)
+        self.rec_ind_timer.start()
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -617,10 +759,10 @@ class Main(QMainWindow):
         # ---- colonne gauche : valeurs
         left = QVBoxLayout()
         left.setSpacing(6)
-        self.c_v = ValueCard("Tension VBUS", "V", COLORS["V"], 4)
-        self.c_i = ValueCard("Courant", "A", COLORS["I"], 4)
-        self.c_p = ValueCard("Puissance", "W", COLORS["P"], 3)
-        self.c_r = ValueCard("Résistance de charge", "Ω", COLORS["R"], 2)
+        self.c_v = ValueCard("Tension VBUS", "V", COLORS["V"], 4, big=True)
+        self.c_i = ValueCard("Courant", "A", COLORS["I"], 4, big=True)
+        self.c_p = ValueCard("Puissance", "W", COLORS["P"], 3, big=True)
+        self.c_r = ValueCard("Résistance", "Ω", COLORS["R"], 2)
         self.c_dp = ValueCard("D+", "V", COLORS["DP"], 3)
         self.c_dn = ValueCard("D−", "V", COLORS["DN"], 3)
         self.c_t = ValueCard("Température", "°C", COLORS["T"], 1)
@@ -642,6 +784,7 @@ class Main(QMainWindow):
         for l in (self.lbl_level, self.lbl_proto):
             l.setWordWrap(True)
             l.setStyleSheet("font-size:13px;")
+        self.lbl_level.setStyleSheet("font-size:13px;font-weight:600;")
         self.lbl_ripple = QLabel("Ondulation : —")
         self.lbl_ripple.setStyleSheet("color:#9aa5b1;")
         self.lbl_ripple.setWordWrap(True)
@@ -677,15 +820,19 @@ class Main(QMainWindow):
         self.lbl_wh = QLabel("0 mWh")
         self.lbl_dur = QLabel("00:00")
         self.lbl_sess = QLabel("Session : inactive")
-        for l in (self.lbl_mah, self.lbl_wh):
-            l.setStyleSheet("font-size:17px;font-weight:600;font-family:Consolas,monospace;")
-        self.lbl_dur.setStyleSheet("font-size:14px;font-family:Consolas,monospace;")
+        for l in (self.lbl_mah, self.lbl_wh, self.lbl_dur):
+            l.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.lbl_sess.setWordWrap(True)
-        al.addWidget(QLabel("Capacité"), 0, 0)
+        self._acc_dim = None
+        self._style_counters(False)
+        al.setVerticalSpacing(3)
+        al.setColumnStretch(1, 1)
+        for r, name in enumerate(("Capacité", "Énergie", "Durée")):
+            k = QLabel(name)
+            k.setStyleSheet("color:#9aa5b1;")
+            al.addWidget(k, r, 0)
         al.addWidget(self.lbl_mah, 0, 1)
-        al.addWidget(QLabel("Énergie"), 1, 0)
         al.addWidget(self.lbl_wh, 1, 1)
-        al.addWidget(QLabel("Durée"), 2, 0)
         al.addWidget(self.lbl_dur, 2, 1)
         al.addWidget(self.lbl_sess, 3, 0, 1, 2)
         left.insertWidget(left.indexOf(box_mode), acc)
@@ -770,80 +917,233 @@ class Main(QMainWindow):
         root.addWidget(lw)
         root.addWidget(self.tabs, 1)
 
+    def _sync_toolbar(self, *_):
+        """Textes des boutons + indicateur REC clignotant (appele aussi toutes les 500 ms)."""
+        recording = self.rec_file is not None
+        self.act_rec.setText("■ Arrêter" if recording else "● Enregistrer")
+        self.act_pause.setText("► Reprendre" if self.paused else "❚❚ Figer")
+        if recording:
+            if self._rec_ui_t0 is None:
+                self._rec_ui_t0 = time.monotonic()
+                self._rec_blink = False
+            self._rec_blink = not self._rec_blink
+            dot = "#ff5252" if self._rec_blink else "#5a1e22"
+            n = f"{self.rec_count:,}".replace(",", " ")
+            self.lbl_rec_ind.setText(
+                f"<span style='color:{dot}'>●</span> REC "
+                f"{fmt_dur(time.monotonic() - self._rec_ui_t0)} · {n}")
+        else:
+            self._rec_ui_t0 = None
+        if self._rec_ind_act.isVisible() != recording:
+            self._rec_ind_act.setVisible(recording)
+        # badge sur le graphique : etat fige bien visible
+        if self.paused != self._graph_hint:
+            self._graph_hint = self.paused
+            if self.paused and len(self._plot_data):
+                # les donnees affichees sont une vue sur le tampon circulaire, qui continue
+                # de se remplir : figer une copie pour que courbes et curseur restent coherents
+                d = self._plot_data = self._plot_data.copy()
+                for curve, col in self.curves.values():
+                    curve.setData(d[:, C_T], d[:, col])
+            self.glw.set_badge("❚❚ Affichage figé" if self.paused else "")
+
+    def _style_counters(self, dim):
+        """Compteurs : grises (mais conserves) quand l'appareil ne transmet plus."""
+        if dim == self._acc_dim:
+            return
+        self._acc_dim = dim
+        c = "#6b7785" if dim else "#dfe6ec"
+        for l in (self.lbl_mah, self.lbl_wh):
+            l.setStyleSheet(f"font-size:17px;font-weight:600;font-family:Consolas,monospace;color:{c};")
+        self.lbl_dur.setStyleSheet(f"font-size:14px;font-family:Consolas,monospace;color:{c};")
+
+    # cle, titre, unite, decimales (lecture), ecart Y minimal, courbes (cle, colonne, couleur, nom)
+    GRAPH_SPECS = [
+        ("V", "Tension", "V", 3, 0.2, [("V", C_V, COLORS["V"], "Tension VBUS")]),
+        ("I", "Courant", "A", 3, 0.05, [("I", C_I, COLORS["I"], "Courant")]),
+        ("P", "Puissance", "W", 2, 0.5, [("P", C_P, COLORS["P"], "Puissance")]),
+        ("D", "D+ / D−", "V", 3, 0.4, [("DP", C_DP, COLORS["DP"], "D+"),
+                                       ("DN", C_DN, COLORS["DN"], "D−")]),
+        ("T", "Température", "°C", 1, 2.0, [("T", C_TEMP, COLORS["T"], "Température")]),
+    ]
+
     def _build_graph_tab(self):
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 4, 0, 0)
+        v.setSpacing(2)
         row = QHBoxLayout()
+        row.setContentsMargins(6, 0, 6, 0)
+        row.setSpacing(10)
         self.plot_chk = {}
-        for key, name in (("V", "Tension"), ("I", "Courant"), ("P", "Puissance"),
-                          ("D", "D+ / D−"), ("T", "Température")):
+        for key, name, unit, _dec, _span, curves in self.GRAPH_SPECS:
+            color = curves[0][2]
             c = QCheckBox(name)
             c.setChecked(key in ("V", "I", "P"))
+            c.setToolTip(f"Afficher le graphique {name} ({unit})")
+            c.setStyleSheet(
+                f"QCheckBox {{ color:{color}; }} QCheckBox:!checked {{ color:#7b8794; }}"
+                f"QCheckBox::indicator:checked {{ background:{color}; border-color:{color}; }}")
             c.toggled.connect(self.rebuild_plots)
             row.addWidget(c)
             self.plot_chk[key] = c
+        sep = QFrame()
+        sep.setFrameShape(QFrame.VLine)
+        sep.setStyleSheet("color:#2f3742;")
+        row.addWidget(sep)
         self.chk_auto_y = QCheckBox("Axe Y auto")
         self.chk_auto_y.setChecked(True)
+        self.chk_auto_y.setToolTip("Ajuste l'axe Y aux données visibles, avec une marge.\n"
+                                   "Décochez pour zoomer librement à la souris sur l'axe Y.")
         self.chk_auto_y.toggled.connect(self.rebuild_plots)
         row.addWidget(self.chk_auto_y)
-        row.addWidget(QLabel("   Fenêtre :"))
+        lw = QLabel("Fenêtre")
+        lw.setStyleSheet("color:#9aa5b1;")
+        row.addWidget(lw)
         self.cb_window = QComboBox()
         for name, _ in self.WINDOWS:
             self.cb_window.addItem(name)
         self.cb_window.setCurrentIndex(2)
+        self.cb_window.setToolTip("Durée affichée sur l'axe du temps")
         self.cb_window.currentIndexChanged.connect(lambda _: self.update_plots(force=True))
         row.addWidget(self.cb_window)
         row.addStretch(1)
-        self.lbl_cursor = QLabel("")
-        self.lbl_cursor.setStyleSheet("font-family:Consolas,monospace;color:#cfd8dc;")
-        row.addWidget(self.lbl_cursor)
         v.addLayout(row)
-        self.glw = pg.GraphicsLayoutWidget()
+        self.glw = PlotArea()
         self.glw.setBackground("#14181d")
+        self.glw.ci.setSpacing(2)
         v.addWidget(self.glw, 1)
         self.plots = {}
         self.curves = {}
         self.vlines = []
+        self._overlays = {}
+        self._plot_data = np.zeros((0, NCOL))
+        self._cursor_pos = None
+        self._y_once = False
+        self._graph_hint = None
         self.rebuild_plots()
         self.glw.scene().sigMouseMoved.connect(self._mouse_moved)
+        self.glw.mouse_left.connect(self._hide_cursor)
         return w
 
     def rebuild_plots(self):
+        self._hide_cursor()
         self.glw.clear()
         self.plots.clear()
         self.curves.clear()
         self.vlines = []
-        specs = [("V", "Tension (V)", [("V", C_V, COLORS["V"])]),
-                 ("I", "Courant (A)", [("I", C_I, COLORS["I"])]),
-                 ("P", "Puissance (W)", [("P", C_P, COLORS["P"])]),
-                 ("D", "D+ / D− (V)", [("DP", C_DP, COLORS["DP"]), ("DN", C_DN, COLORS["DN"])]),
-                 ("T", "Température (°C)", [("T", C_TEMP, COLORS["T"])])]
+        self._overlays = {}
+        auto = self.chk_auto_y.isChecked()
+        self._y_once = True          # cadrage Y initial meme si « Axe Y auto » est decoche
         first = None
-        shown = [s for s in specs if self.plot_chk[s[0]].isChecked()]
-        for n, (key, label, curves) in enumerate(shown):
-            p = self.glw.addPlot(row=n, col=0, axisItems={"bottom": TimeAxis("bottom")})
-            p.setLabel("left", label)
+        shown = [s for s in self.GRAPH_SPECS if self.plot_chk[s[0]].isChecked()]
+        for n, (key, title, unit, dec, span, curves) in enumerate(shown):
+            p = self.glw.addPlot(row=n, col=0, axisItems={"bottom": TimeAxis("bottom"),
+                                                          "left": FrAxis("left")})
+            # pas de titre d'axe vertical (illisible une fois pivote a 5 graphiques) :
+            # nom, couleur et unite sont dans la legende incrustee en haut a gauche
             p.showGrid(x=True, y=True, alpha=0.18)
             p.setClipToView(True)
             p.setDownsampling(auto=True, mode="peak")
-            p.getAxis("left").setWidth(60)
+            p.getAxis("left").setWidth(50)
             p.getAxis("left").enableAutoSIPrefix(False)
             if n < len(shown) - 1:
                 p.getAxis("bottom").setStyle(showValues=False)
             if first is None:
                 first = p
+                p.sigXRangeChanged.connect(self._on_xrange)
             else:
                 p.setXLink(first)
-            if not self.chk_auto_y.isChecked():
-                p.enableAutoRange(axis="y", enable=False)
-            for ck, col, color in curves:
-                self.curves[ck] = (p.plot(pen=pg.mkPen(color, width=1.4)), col)
-            vl = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen("#ffffff55"))
+            # l'axe Y est cadre par _refresh_view (marge + ecart minimal), pas par pyqtgraph
+            p.enableAutoRange(axis="y", enable=False)
+            p.setMouseEnabled(x=True, y=not auto)
+            for ck, col, color, name in curves:
+                # D+ large dessous, D− fin dessus : les deux restent visibles s'ils se superposent
+                width = {"DP": 6, "DN": 2}.get(ck, 1.4)
+                c = p.plot(pen=pg.mkPen(color, width=width))
+                c.setZValue({"DP": 1, "DN": 2}.get(ck, 1))
+                self.curves[ck] = (c, col)
+            vl = pg.InfiniteLine(angle=90, movable=False,
+                                 pen=pg.mkPen("#ffffff80", width=1, style=Qt.DashLine))
+            vl.setVisible(False)
             p.addItem(vl, ignoreBounds=True)
             self.vlines.append(vl)
+            dots = []
+            for ck, col, color, name in curves:
+                d = pg.ScatterPlotItem(size=8, brush=pg.mkBrush(color),
+                                       pen=pg.mkPen("#14181d", width=1.5))
+                d.setZValue(20)
+                d.setVisible(False)
+                p.addItem(d, ignoreBounds=True)
+                dots.append((d, col))
+            cur = pg.TextItem(anchor=(0, 1), fill=pg.mkBrush(16, 20, 25, 235),
+                              border=pg.mkPen("#46515e"))
+            # etiquette en coordonnees pixel de la ViewBox : passe au-dessus de la legende
+            cur.setParentItem(p.vb)
+            cur.setZValue(30)
+            cur.setVisible(False)
+            cur.setAcceptedMouseButtons(Qt.NoButton)
+            # legende + min / moy / max de la fenetre visible, fixee en haut a gauche
+            stats = pg.TextItem(anchor=(0, 0), fill=pg.mkBrush(20, 24, 29, 190))
+            stats.setParentItem(p.vb)
+            stats.setPos(4, 3)
+            stats.setZValue(25)
+            stats.setAcceptedMouseButtons(Qt.NoButton)
+            self._overlays[key] = {"spec": (title, unit, dec, span, curves), "dots": dots,
+                                   "cursor": cur, "stats": stats, "html": None}
             self.plots[key] = p
         self.update_plots(force=True)
+
+    def _on_xrange(self, *_):
+        # en direct, update_plots rafraichit deja ; fige, suivre le zoom / deplacement
+        if self.paused:
+            self._refresh_view()
+
+    @staticmethod
+    def _html_box(body):
+        return f"<div style='font-family:Consolas,monospace;font-size:11px;'>{body}</div>"
+
+    def _refresh_view(self):
+        """Legende + min/moy/max de la fenetre visible ; cadrage Y avec marge et ecart minimal."""
+        if not self.plots:
+            return
+        data = self._plot_data
+        first = next(iter(self.plots.values()))
+        x0, x1 = first.vb.viewRange()[0]
+        vis = data[(data[:, C_T] >= x0) & (data[:, C_T] <= x1)] if len(data) else data
+        auto = self.chk_auto_y.isChecked() or self._y_once
+        if len(vis):
+            self._y_once = False
+        mute = "color:#7b8794"
+        for key, p in self.plots.items():
+            ov = self._overlays[key]
+            title, unit, dec, span, curves = ov["spec"]
+            lines = []
+            lo, hi = math.inf, -math.inf
+            for ck, col, color, name in curves:
+                if len(vis):
+                    y = vis[:, col]
+                    mn, mx, av = float(y.min()), float(y.max()), float(y.mean())
+                    lo, hi = min(lo, mn), max(hi, mx)
+                    vals = (f"<span style='{mute}'>min</span> {fmt_num(mn, dec)} "
+                            f"<span style='{mute}'>moy</span> {fmt_num(av, dec)} "
+                            f"<span style='{mute}'>max</span> {fmt_num(mx, dec)} {unit}")
+                else:
+                    vals = f"<span style='{mute}'>en attente de données</span>"
+                lines.append(f"<span style='color:{color}'>■ {name}</span>&nbsp; {vals}")
+            html = self._html_box("<br>".join(lines))
+            if html != ov["html"]:
+                ov["html"] = html
+                ov["stats"].setHtml(html)
+            if auto and len(vis) and math.isfinite(lo):
+                s = max(hi - lo, span)
+                mid = (hi + lo) / 2
+                y0, y1 = mid - s / 2 - 0.08 * s, mid + s / 2 + 0.08 * s
+                # reserver la hauteur de la legende pour qu'elle ne masque pas la courbe
+                vb_h = max(1.0, p.vb.height())
+                frac = min(0.45, (ov["stats"].boundingRect().height() + 6) / vb_h)
+                y1 += (y1 - y0) * frac / (1 - frac)
+                p.setYRange(y0, y1, padding=0)
 
     # ---------------------------------------------------------------- declenchement
     def _build_trigger_tab(self):
@@ -1550,6 +1850,9 @@ class Main(QMainWindow):
             data = np.array(self.hist) if self.hist else self.raw.last()
             if win is not None and len(data):
                 data = data[data[:, C_T] >= data[-1, C_T] - win]
+        if self.paused:
+            data = np.array(data)          # fige : ne pas garder une vue sur le tampon circulaire
+        self._plot_data = data if len(data) else np.zeros((0, NCOL))
         for key, (curve, col) in self.curves.items():
             if len(data):
                 curve.setData(data[:, C_T], data[:, col])
@@ -1563,47 +1866,111 @@ class Main(QMainWindow):
                 first.setXRange(t0, t0 + win, padding=0.0)
             else:
                 first.setXRange(data[0, C_T], max(t1, data[0, C_T] + 1), padding=0.01)
+        self._refresh_view()
+        if self._cursor_pos is not None:          # la souris reste immobile, les donnees defilent
+            self._mouse_moved(self._cursor_pos)
+
+    def _hide_cursor(self, keep_pos=False):
+        if not keep_pos:
+            self._cursor_pos = None
+        for vl in self.vlines:
+            vl.setVisible(False)
+        for ov in self._overlays.values():
+            ov["cursor"].setVisible(False)
+            for d, _ in ov["dots"]:
+                d.setVisible(False)
 
     def _mouse_moved(self, pos):
-        for key, p in self.plots.items():
-            if p.sceneBoundingRect().contains(pos):
-                x = p.vb.mapSceneToView(pos).x()
-                for vl in self.vlines:
-                    vl.setPos(x)
-                data = self.raw.last()
-                if len(data) == 0 or x < data[0, C_T]:
-                    data = np.array(self.hist) if self.hist else data
-                if len(data):
-                    k = int(np.clip(np.searchsorted(data[:, C_T], x), 0, len(data) - 1))
-                    r = data[k]
-                    self.lbl_cursor.setText(
-                        f"t {fmt_dur(r[C_T])}   {fmt_num(r[C_V], 3)} V   {fmt_num(r[C_I], 3)} A   "
-                        f"{fmt_num(r[C_P], 2)} W   D+ {fmt_num(r[C_DP], 2)}  D− {fmt_num(r[C_DN], 2)}")
-                return
+        """Curseur : ligne verticale, point sur chaque courbe et etiquette flottante."""
+        target = next((p for p in self.plots.values() if p.vb.sceneBoundingRect().contains(pos)),
+                      None)
+        if target is None:
+            self._hide_cursor()
+            return
+        self._cursor_pos = pos
+        data = self._plot_data
+        (x0, x1), _ = target.vb.viewRange()
+        x = target.vb.mapSceneToView(pos).x()
+        if not len(data):
+            self._hide_cursor(keep_pos=True)
+            return
+        t = data[:, C_T]
+        margin = 0.02 * (x1 - x0)
+        if x < t[0] - margin or x > t[-1] + margin:
+            self._hide_cursor(keep_pos=True)
+            return
+        k = int(np.clip(np.searchsorted(t, x), 1, len(t) - 1)) if len(t) > 1 else 0
+        if len(t) > 1 and abs(t[k - 1] - x) < abs(t[k] - x):
+            k -= 1
+        r = data[k]
+        tx = float(r[C_T])
+        flip_x = (tx - x0) > 0.6 * (x1 - x0)       # pres du bord droit : etiquette a gauche
+        for i, (key, p) in enumerate(self.plots.items()):
+            self.vlines[i].setPos(tx)
+            self.vlines[i].setVisible(True)
+            ov = self._overlays[key]
+            title, unit, dec, span, curves = ov["spec"]
+            parts = []
+            ys = []
+            for (d, col), (ck, _c, color, name) in zip(ov["dots"], curves):
+                y = float(r[col])
+                ys.append(y)
+                d.setData([tx], [y])
+                d.setVisible(True)
+                prefix = f"{name} " if len(curves) > 1 else ""
+                parts.append(f"<span style='color:{color}'>{prefix}"
+                             f"<b style='font-size:13px'>{fmt_num(y, dec)}</b> {unit}</span>")
+            if i == 0:
+                parts.insert(0, f"<span style='color:#9aa5b1'>⌖ {fmt_t(tx)}</span>")
+            cur = ov["cursor"]
+            cur.setHtml(self._html_box("<br>".join(parts)))
+            pt = p.vb.mapFromView(pg.Point(tx, max(ys)))      # pixels dans la ViewBox
+            below = pt.y() < 0.45 * p.vb.height()               # point haut : etiquette dessous
+            cur.setAnchor((1.0 if flip_x else 0.0, 0.0 if below else 1.0))
+            cur.setPos(pt.x() + (-9 if flip_x else 9), pt.y() + (6 if below else -6))
+            cur.setVisible(True)
 
     def update_values(self):
         if self.acq:
             rate = self.acq.rate if self.connected else 0
             self.lbl_rate.setText(f"{fmt_num(rate, 1)} éch/s · CRC err {self.acq.crc_errors}")
+        # donnees perimees : appareil deconnecte, ou plus aucun echantillon depuis 1,5 s
+        now = time.monotonic()
+        if self.t_last != getattr(self, "_seen_t_last", None):
+            self._seen_t_last = self.t_last
+            self._seen_t_mono = now
+        stale = (not self.connected or not self.recent
+                 or now - getattr(self, "_seen_t_mono", 0.0) > 1.5)
+        cards = (self.c_v, self.c_i, self.c_p, self.c_r, self.c_dp, self.c_dn, self.c_t)
+        if stale:
+            for c in cards:
+                c.set_stale()
+            self.lbl_level.setText("⚡ —")
+            self.lbl_proto.setText("D+/D− : —")
+            self.lbl_ripple.setText("Ondulation VBUS : —")
+            self._style_counters(True)
+        else:
+            self._style_counters(False)
         if not self.recent:
             return
         n = {0: 1, 1: 25, 2: 100, 3: 300}[self.cb_smooth.currentIndex()]
         rec = np.array(list(self.recent)[-n:])
         m = rec.mean(axis=0)
         v, i, p = m[C_V], m[C_I], m[C_P]
-        self.c_v.set(v)
-        self.c_i.set(i, f"{fmt_num(i * 1000, 1)} mA")
-        self.c_p.set(p)
-        self.c_r.set(v / i if i > 0.005 else float("inf"), "" if i > 0.005 else "circuit ouvert")
-        self.c_dp.set(m[C_DP])
-        self.c_dn.set(m[C_DN])
-        self.c_t.set(m[C_TEMP])
-        last1s = np.array(list(self.recent)[-100:])
-        rip = (last1s[:, C_V].max() - last1s[:, C_V].min()) * 1000
-        self.lbl_ripple.setText(f"Ondulation VBUS (1 s, crête-à-crête) : {fmt_num(rip, 0)} mV")
-        level, proto = guess_charge_mode(v, i, m[C_DP], m[C_DN])
-        self.lbl_level.setText("⚡ " + level)
-        self.lbl_proto.setText("D+/D− : " + proto)
+        if not stale:
+            self.c_v.set(v)
+            self.c_i.set(i, f"{fmt_num(i * 1000, 1)} mA")
+            self.c_p.set(p)
+            self.c_r.set(v / i if i > 0.005 else float("inf"), "" if i > 0.005 else "circuit ouvert")
+            self.c_dp.set(m[C_DP])
+            self.c_dn.set(m[C_DN])
+            self.c_t.set(m[C_TEMP])
+            last1s = np.array(list(self.recent)[-100:])
+            rip = (last1s[:, C_V].max() - last1s[:, C_V].min()) * 1000
+            self.lbl_ripple.setText(f"Ondulation VBUS (1 s, crête-à-crête) : {fmt_num(rip, 0)} mV")
+            level, proto = guess_charge_mode(v, i, m[C_DP], m[C_DN])
+            self.lbl_level.setText("⚡ " + level)
+            self.lbl_proto.setText("D+/D− : " + proto)
 
         self.lbl_mah.setText(f"{fmt_num(self.mah, 2)} mAh")
         self.lbl_wh.setText(f"{fmt_num(self.mwh / 1000, 4)} Wh" if self.mwh >= 1000
