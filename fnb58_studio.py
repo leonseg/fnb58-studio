@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 import pyqtgraph as pg
 
 APP_NAME = "FNB58 Studio"
-VERSION = "1.2"
+VERSION = "1.3"
 
 # --no-usb (ou FNB58_NO_USB=1) : aucune detection USB, pour tester l'interface sans risque
 NO_USB = os.environ.get("FNB58_NO_USB", "").strip() == "1"
@@ -1172,6 +1172,7 @@ def style_plot(p, last=True):
     p.showGrid(x=True, y=True, alpha=T["grid_alpha"])
     p.getAxis("bottom").setStyle(showValues=last)
     p.hideButtons()
+    p.setMenuEnabled(False)      # menu contextuel pyqtgraph en anglais : double-clic = vue complete
 
 
 def plot_tag(p, text):
@@ -2158,6 +2159,7 @@ class Main(QMainWindow):
         self._graph_hint = None
         self.glw.scene().sigMouseMoved.connect(self._mouse_moved)
         self.glw.mouse_left.connect(self._hide_cursor)
+        self.glw.scene().sigMouseClicked.connect(lambda ev: ev.double() and self.fit_axes())
         return w
 
     def rebuild_plots(self):
@@ -3528,11 +3530,13 @@ class Main(QMainWindow):
             self.off_tiles[key] = (val, sub)
         rl.addLayout(tiles)
         self.lbl_off_cursor = QLabel("Survolez les courbes pour lire les valeurs · molette = zoom, "
-                                     "clic droit › « View All » = vue complète")
+                                     "glisser = déplacer, double-clic = vue complète")
         self.lbl_off_cursor.setObjectName("muted")
         self.lbl_off_cursor.setFont(ui_font(9, tnum=True))
         rl.addWidget(self.lbl_off_cursor)
         self.off_glw = pg.GraphicsLayoutWidget()
+        self.off_glw.scene().sigMouseClicked.connect(
+            lambda ev: ev.double() and [p.enableAutoRange() for p in self.off_plots])
         self.off_glw.ci.layout.setSpacing(0)
         self.off_glw.ci.setContentsMargins(0, 4, 8, 0)
         self.off_curves = {}
@@ -4566,6 +4570,22 @@ le mode <b>Démo</b> (menu Appareil) génère des mesures simulées.</p>
         e.accept()
 
 
+def _install_fr_translation(app):
+    """Boutons standard (Oui / Non, Annuler…), menus contextuels et dialogues Qt en francais."""
+    from PySide6.QtCore import QTranslator, QLibraryInfo
+    if getattr(app, "_fr_translator", None) is not None:
+        return
+    dirs = [QLibraryInfo.path(QLibraryInfo.TranslationsPath)]
+    if hasattr(sys, "_MEIPASS"):
+        dirs.append(os.path.join(sys._MEIPASS, "PySide6", "translations"))
+    for d in dirs:
+        tr = QTranslator(app)
+        if tr.load("qtbase_fr", d):
+            app.installTranslator(tr)
+            app._fr_translator = tr
+            return
+
+
 def setup_app(argv=None):
     """Cree (ou reprend) la QApplication : style Fusion, police d'interface, icone.
     Le theme (palette + QSS) est applique par Main selon le reglage Systeme / Clair / Sombre."""
@@ -4580,6 +4600,7 @@ def setup_app(argv=None):
     app.setWindowIcon(app_icon())
     _system_accent()                  # accent Windows lu avant toute palette maison
     app.setStyle("Fusion")
+    _install_fr_translation(app)
     app.setFont(ui_font(9))
     pg.setConfigOptions(antialias=False)
     return app
