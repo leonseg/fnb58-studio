@@ -37,6 +37,8 @@ w.showMaximized()
 
 
 def shot(name):
+    w._flash_timer.stop()                # messages temporaires des verifications : hors capture
+    w.lbl_flash.setText("")
     app.processEvents()
     w.grab().save(os.path.join(OUT, f"{name}.png"))
 
@@ -78,6 +80,8 @@ def s0():
     expect(w.trig_stack.currentIndex() == 0, "page USB-PD non affichée par défaut")
     expect(w.trig_single_box.title() == "USB-PD — menu du FNB58", "titre du groupe USB-PD")
     expect(not w.plan_box.isEnabled(), "plan actif en mode USB-PD")
+    expect(not w.act_plan_import.isEnabled() and not w.act_plan_export.isEnabled(),
+           "menu Fichier › plan actif en mode USB-PD / plan vide")
     expect(not w.do_trigger(0, 9000, confirm=False), "do_trigger accepté sans appareil / en mode PD")
     w._hint_demo()
 
@@ -134,6 +138,7 @@ def s1():
     expect(w.trig_single_box.title() == "Déclenchement depuis le PC", "titre du groupe PC")
     expect(not w.btn_trig.isEnabled(), "Déclencher actif sans la case")
     expect("Cochez" in w.btn_trig.toolTip(), f"infobulle Déclencher : {w.btn_trig.toolTip()!r}")
+    expect(w.lbl_trig.text() == w.TRIG_PC_LOCKED_TEXT, f"texte mode PC verrouillé : {w.lbl_trig.text()!r}")
     w.cb_trig_proto.setCurrentIndex(0)
     w.set_trig_mv(9000)
     w.plan_add()

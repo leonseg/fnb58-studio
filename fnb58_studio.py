@@ -2821,6 +2821,9 @@ class Main(QMainWindow):
     def _pc_mode(self):
         return self.cb_trig_mode.currentIndex() == 1
 
+    def _pc_idle_text(self):
+        return self.TRIG_IDLE_TEXT if self.chk_trig_pc.isChecked() else self.TRIG_PC_LOCKED_TEXT
+
     def _pc_send_allowed(self):
         """Seule porte vers la commande de declenchement (0x88) : mode PC, appareil connecte
         et envoi autorise par la case a cocher. -> (autorise, raison du refus)."""
@@ -2856,8 +2859,7 @@ class Main(QMainWindow):
         self._trig_ui_cache = {}
         if pc:
             self.trig_active = None
-            self._set_trig_state("idle", self.TRIG_IDLE_TEXT if self.chk_trig_pc.isChecked()
-                                 else self.TRIG_PC_LOCKED_TEXT, None)
+            self._set_trig_state("idle", self._pc_idle_text(), None)
         else:
             self._set_trig_state("pd", self.PD_IDLE_TEXT, None)
         if self._trig_mode_ready:
@@ -2880,7 +2882,7 @@ class Main(QMainWindow):
             self._stop_pc_activity("Plan arrêté (envoi depuis le PC désactivé)")
             self.logmsg("Envoi depuis le PC désactivé")
         if self._pc_mode() and self.trig_state == "idle":
-            self._set_trig_state("idle", self.TRIG_IDLE_TEXT if on else self.TRIG_PC_LOCKED_TEXT, None)
+            self._set_trig_state("idle", self._pc_idle_text(), None)
         self._trig_tick()
 
     def do_trigger(self, proto, mv, confirm=True):
@@ -3088,7 +3090,7 @@ class Main(QMainWindow):
             self._pd_shown = self._pd_cand = self._pd_logged = None
             if pc and self.trig_target is None and self.trig_state in ("ok", "released", "fail"):
                 self.trig_active = None
-                self._set_trig_state("idle", self.TRIG_IDLE_TEXT, None)
+                self._set_trig_state("idle", self._pc_idle_text(), None)
                 return
         conn = bool(self.connected and self.acq)
         if not conn and self.trig_state == "ok":
@@ -3130,9 +3132,11 @@ class Main(QMainWindow):
                      and not plan_on)
         self._ui_set("go_tip", self.btn_trig.setToolTip, why)
         self._ui_set("rel_en", self.btn_release.setEnabled, conn)
-        if hasattr(self, "act_release"):
-            self._ui_set("rel_act", self.act_release.setEnabled, pc and conn)
         n_rows = self.plan_table.rowCount()
+        if hasattr(self, "act_release"):          # menus : suivent le mode et le plan
+            self._ui_set("rel_act", self.act_release.setEnabled, pc and conn)
+            self._ui_set("pl_imp_act", self.act_plan_import.setEnabled, pc and not plan_on)
+            self._ui_set("pl_exp_act", self.act_plan_export.setEnabled, n_rows > 0)
         can_start = pc and conn and allowed and n_rows > 0 and (not plan_on or paused)
         self._ui_set("pl_start", self.btn_plan_start.setEnabled, can_start)
         self._ui_set("pl_start_tip", self.btn_plan_start.setToolTip,
