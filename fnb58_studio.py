@@ -495,6 +495,121 @@ def guess_charge_mode(v, i, dp, dn):
     return level, data
 
 
+# ----------------------------------------------------------------------------- identite / theme
+import html as _html          # noqa: E402
+import tempfile               # noqa: E402
+from PySide6.QtCore import QPointF, QRectF                                    # noqa: E402
+from PySide6.QtGui import (QIcon, QPixmap, QPainter, QImage, QPolygonF, QPen,  # noqa: E402
+                           QLinearGradient, QGuiApplication)
+from PySide6.QtWidgets import QDialog, QTextBrowser, QToolButton, QDialogButtonBox  # noqa: E402
+
+
+def app_icon_image(size):
+    """Icone de l'application dessinee en code : carre arrondi sombre, eclair ambre, liseré cyan."""
+    img = QImage(size, size, QImage.Format_ARGB32)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing)
+    s = float(size)
+    m = max(0.5, s * 0.03)
+    rect = QRectF(m, m, s - 2 * m, s - 2 * m)
+    g = QLinearGradient(0, 0, 0, s)
+    g.setColorAt(0, QColor("#24313d"))
+    g.setColorAt(1, QColor("#12171c"))
+    p.setBrush(g)
+    p.setPen(QPen(QColor("#4FC3F7"), max(1.0, s * 0.045)))
+    p.drawRoundedRect(rect, s * 0.22, s * 0.22)
+    if size >= 48:                      # petite onde de mesure en bas (lisible seulement en grand)
+        pen = QPen(QColor(79, 195, 247, 150), max(1.0, s * 0.022))
+        p.setPen(pen)
+        pts = [QPointF(s * (0.16 + 0.68 * k / 40),
+                       s * (0.80 + 0.035 * math.sin(k / 40 * 4 * math.pi))) for k in range(41)]
+        p.drawPolyline(QPolygonF(pts))
+    bolt = [(0.60, 0.10), (0.27, 0.56), (0.47, 0.56), (0.40, 0.90),
+            (0.74, 0.42), (0.53, 0.42), (0.60, 0.10)]
+    gb = QLinearGradient(0, s * 0.1, 0, s * 0.9)
+    gb.setColorAt(0, QColor("#FFE082"))
+    gb.setColorAt(1, QColor("#FFA726"))
+    p.setBrush(gb)
+    if size >= 32:
+        p.setPen(QPen(QColor("#12171c"), s * 0.02))
+        k = 1.0
+    else:                               # petites tailles : eclair plus gros, sans contour (plus net)
+        p.setPen(Qt.NoPen)
+        k = 1.14
+    p.drawPolygon(QPolygonF([QPointF((0.5 + (x - 0.5) * k) * s, (0.5 + (y - 0.5) * k) * s)
+                             for x, y in bolt]))
+    p.end()
+    return img
+
+
+def app_icon():
+    icon = QIcon()
+    for sz in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+        icon.addPixmap(QPixmap.fromImage(app_icon_image(sz)))
+    return icon
+
+
+def save_icon_file(path="fnb58.ico"):
+    """Ecrit l'icone .ico multi-tailles (pour PyInstaller --icon). Outil de build : Pillow requis."""
+    from io import BytesIO
+    from PIL import Image                   # import local : pas une dependance de l'application
+    from PySide6.QtCore import QBuffer
+    _app = QGuiApplication.instance() or QGuiApplication([])  # noqa: F841
+    sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+    imgs = []
+    for sz in sizes:
+        buf = QBuffer()
+        buf.open(QBuffer.WriteOnly)
+        app_icon_image(sz).save(buf, "PNG")
+        imgs.append(Image.open(BytesIO(bytes(buf.data()))).convert("RGBA"))
+    imgs[-1].save(path, format="ICO", sizes=[(s, s) for s in sizes], append_images=imgs[:-1])
+    return path
+
+
+def _ui_assets():
+    """Petits SVG (coche, fleches) pour la feuille de style ; chemin avec / pour le QSS."""
+    d = os.path.join(tempfile.gettempdir(), "fnb58studio_ui")
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">{}</svg>'
+    line = '<path d="{}" fill="none" stroke="{}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"/>'
+    files = {
+        "check.svg": line.format("M3.5 8.3l3 3 6-6.6", "#0b1015", 2.4),
+        "down.svg": line.format("M4 6l4 4 4-4", "#c3cdd6", 1.8),
+        "up.svg": line.format("M4 10l4-4 4 4", "#c3cdd6", 1.8),
+        "down_off.svg": line.format("M4 6l4 4 4-4", "#56616d", 1.8),
+        "up_off.svg": line.format("M4 10l4-4 4 4", "#56616d", 1.8),
+    }
+    try:
+        os.makedirs(d, exist_ok=True)
+        for name, body in files.items():
+            fp = os.path.join(d, name)
+            data = svg.format(body)
+            if not os.path.exists(fp) or open(fp, encoding="utf-8").read() != data:
+                with open(fp, "w", encoding="utf-8") as f:
+                    f.write(data)
+    except OSError:
+        pass                        # sans images : les etats restent lisibles par les couleurs
+    return d.replace("\\", "/")
+
+
+# niveaux du journal : (mots-cles, couleur, gras) — l'ordre compte ("Déconnecté" contient "connecté")
+LOG_LEVELS = [
+    ("alarm", ("ALARME",), "#FF8A80", True),
+    ("warn", ("nouvel essai", "Déconnecté", "Connexion perdue", "Interrompu", "interrompu",
+              "mais VBUS", "Paquet inconnu", "aucune donnée"), "#FFD180", False),
+    ("error", ("Échec", "échoué", "Erreur", "Impossible", "invalide", "refusé"), "#FF9E80", False),
+    ("ok", ("Réussi", "Connecté", "Accepté", "terminé", "exporté", "Export :", "enregistrée",
+            "importé", "Import hors-ligne :", "Fin de charge"), "#A5D6A7", False),
+]
+
+
+def log_level(text):
+    for name, keys, color, bold in LOG_LEVELS:
+        if any(k in text for k in keys):
+            return name, color, bold
+    return "info", "#d5dde4", False
+
+
 # ----------------------------------------------------------------------------- widgets
 class ValueCard(QFrame):
     """Carte de mesure : titre, valeur (chiffres + unite), sous-texte optionnel.
@@ -671,6 +786,7 @@ class Main(QMainWindow):
 
         self._build_ui()
         self._load_settings()
+        self._install_polish()
 
         self.plot_timer = QTimer(self, interval=100, timeout=self.update_plots)
         self.plot_timer.start()
@@ -818,9 +934,7 @@ class Main(QMainWindow):
         self.tabs.addTab(self._build_stats_tab(), "Statistiques")
         self.tabs.addTab(self._build_trigger_tab(), "Déclenchement")
         self.tabs.addTab(self._build_offline_tab(), "Hors-ligne")
-        self.log = QPlainTextEdit(readOnly=True)
-        self.log.setMaximumBlockCount(5000)
-        self.tabs.addTab(self.log, "Journal")
+        self.tabs.addTab(self._build_journal_tab(), "Journal")
 
         # ---- accumulateurs (colonne gauche) + reglages (onglet)
         acc = QGroupBox("Compteurs (depuis remise à zéro)")
@@ -846,25 +960,50 @@ class Main(QMainWindow):
         al.addWidget(self.lbl_sess, 3, 0, 1, 2)
         left.insertWidget(left.indexOf(box_mode), acc)
 
+        # ---- onglet Reglages : 2 colonnes equilibrees (session + enregistrement | alarmes + affichage)
+        def hint(text):
+            l = QLabel(text)
+            l.setObjectName("hint")
+            l.setWordWrap(True)
+            return l
+
+        def grid(box):
+            g = QGridLayout(box)
+            g.setHorizontalSpacing(12)
+            g.setVerticalSpacing(7)
+            g.setColumnStretch(2, 1)
+            return g
+
         sess = QGroupBox("Session de charge / test de batterie")
-        sl = QGridLayout(sess)
+        sl = grid(sess)
         self.chk_count_only_load = QCheckBox("Compter seulement quand I > seuil")
+        self.chk_count_only_load.setToolTip(
+            "Les compteurs mAh / Wh et la durée n'avancent que lorsque le courant dépasse le seuil.")
         self.sp_thr = dspin(0, 5000, 20, 0, 5, " mA")
+        self.sp_thr.setToolTip("Courant à partir duquel on considère qu'une charge est en cours.")
         self.chk_autostop = QCheckBox("Fin de charge auto si I < seuil pendant")
+        self.chk_autostop.setToolTip(
+            "Déclare la fin de charge (bip, message, résumé au Journal) quand le courant reste "
+            "sous le seuil pendant la durée choisie.")
         self.sp_stop_s = QSpinBox()
         self.sp_stop_s.setRange(1, 3600)
         self.sp_stop_s.setValue(30)
         self.sp_stop_s.setSuffix(" s")
+        self.sp_stop_s.setToolTip("Durée sous le seuil avant de déclarer la fin de charge.")
         self.chk_stop_rec = QCheckBox("Arrêter l'enregistrement à la fin de charge")
+        for sp in (self.sp_thr, self.sp_stop_s):
+            sp.setMinimumWidth(110)
         sl.addWidget(QLabel("Seuil de courant"), 0, 0)
         sl.addWidget(self.sp_thr, 0, 1)
-        sl.addWidget(self.chk_count_only_load, 1, 0, 1, 2)
+        sl.addWidget(self.chk_count_only_load, 1, 0, 1, 3)
         sl.addWidget(self.chk_autostop, 2, 0)
         sl.addWidget(self.sp_stop_s, 2, 1)
-        sl.addWidget(self.chk_stop_rec, 3, 0, 1, 2)
+        sl.addWidget(self.chk_stop_rec, 3, 0, 1, 3)
+        sl.addWidget(hint("Pour mesurer une batterie : remettez les compteurs à zéro (Ctrl+Z), "
+                          "branchez, puis laissez la fin de charge auto clore la session."), 4, 0, 1, 3)
 
         al_box = QGroupBox("Alarmes")
-        ag = QGridLayout(al_box)
+        ag = grid(al_box)
         self.alarms = {}
         rows = [("vmax", "Tension max", 0, 60, 21, 2, 0.1, " V"),
                 ("vmin", "Tension min", 0, 60, 4.5, 2, 0.1, " V"),
@@ -873,47 +1012,65 @@ class Main(QMainWindow):
                 ("tmax", "Température max", 0, 120, 60, 1, 1, " °C")]
         for r, (key, name, lo, hi, val, dec, step, suf) in enumerate(rows):
             chk = QCheckBox(name)
+            chk.setToolTip(f"Activer l'alarme « {name.lower()} »")
             sp = dspin(lo, hi, val, dec, step, suf)
+            sp.setMinimumWidth(110)
             ag.addWidget(chk, r, 0)
             ag.addWidget(sp, r, 1)
             self.alarms[key] = (chk, sp)
-        self.chk_beep = QCheckBox("Son")
+        self.chk_beep = QCheckBox("Son (bip toutes les 1,5 s)")
+        self.chk_beep.setToolTip("Bip système pendant une alarme et à la fin de charge.")
         self.chk_beep.setChecked(True)
-        ag.addWidget(self.chk_beep, len(rows), 0)
+        ag.addWidget(self.chk_beep, len(rows), 0, 1, 3)
+        ag.addWidget(hint("Une alarme colore la carte de valeur en rouge et s'inscrit au Journal. "
+                          "La tension min ignore l'absence de VBUS (< 0,5 V)."), len(rows) + 1, 0, 1, 3)
 
         rec = QGroupBox("Enregistrement")
-        rl = QGridLayout(rec)
+        rl = grid(rec)
         self.cb_rec_rate = QComboBox()
         self.cb_rec_rate.addItems(["Toutes les mesures (~100/s)", "10 par seconde (moy.)",
                                    "1 par seconde (moy.)", "1 par 10 s (moy.)"])
         self.cb_rec_rate.setCurrentIndex(2)
+        self.cb_rec_rate.setToolTip("Nombre de lignes écrites dans le CSV (moyennes sur la période).")
         self.chk_excel_fr = QCheckBox("Format Excel FR ( ; et virgule)")
+        self.chk_excel_fr.setToolTip("Séparateur « ; » et virgule décimale : s'ouvre directement "
+                                     "dans Excel en français. Décoché : « , » et point décimal.")
         self.chk_excel_fr.setChecked(True)
         self.lbl_rec = QLabel("Inactif")
+        self.lbl_rec.setObjectName("status")
         self.lbl_rec.setWordWrap(True)
         rl.addWidget(QLabel("Cadence"), 0, 0)
         rl.addWidget(self.cb_rec_rate, 0, 1)
-        rl.addWidget(self.chk_excel_fr, 1, 0, 1, 2)
-        rl.addWidget(self.lbl_rec, 2, 0, 1, 2)
+        rl.addWidget(self.chk_excel_fr, 1, 0, 1, 3)
+        rl.addWidget(self.lbl_rec, 2, 0, 1, 3)
+        rl.addWidget(hint("Ctrl+R démarre / arrête ; le nom du fichier CSV est demandé au départ. "
+                          "Ces options sont figées pendant un enregistrement."), 3, 0, 1, 3)
 
         disp = QGroupBox("Affichage")
-        dl = QGridLayout(disp)
+        dl = grid(disp)
         self.cb_smooth = QComboBox()
         self.cb_smooth.addItems(["Instantané", "Moyenne 0,25 s", "Moyenne 1 s", "Moyenne 3 s"])
         self.cb_smooth.setCurrentIndex(1)
+        self.cb_smooth.setToolTip("Lissage des valeurs affichées dans les cartes (pas des graphiques "
+                                  "ni des fichiers).")
         self.lbl_rate = QLabel("—")
-        dl.addWidget(QLabel("Valeurs"), 0, 0)
+        self.lbl_rate.setToolTip("Cadence réelle reçue de l'appareil et nombre de paquets rejetés "
+                                 "(erreurs CRC).")
+        dl.addWidget(QLabel("Valeurs affichées"), 0, 0)
         dl.addWidget(self.cb_smooth, 0, 1)
         dl.addWidget(QLabel("Échantillonnage"), 1, 0)
-        dl.addWidget(self.lbl_rate, 1, 1)
-        sg = QGridLayout()
-        sg.addWidget(sess, 0, 0)
-        sg.addWidget(al_box, 1, 0)
-        sg.addWidget(rec, 0, 1)
-        sg.addWidget(disp, 1, 1, Qt.AlignTop)
-        sg.setColumnStretch(0, 1)
-        sg.setColumnStretch(1, 1)
-        sg.setRowStretch(2, 1)
+        dl.addWidget(self.lbl_rate, 1, 1, 1, 2)
+
+        sg = QHBoxLayout()
+        sg.setContentsMargins(10, 6, 10, 6)
+        sg.setSpacing(12)
+        for boxes in ((sess, rec), (al_box, disp)):
+            col = QVBoxLayout()
+            col.setSpacing(8)
+            for b in boxes:
+                col.addWidget(b)
+            col.addStretch(1)
+            sg.addLayout(col, 1)
         rw = QWidget()
         rw.setLayout(sg)
         scroll = QScrollArea()
@@ -2279,16 +2436,105 @@ QPushButton:disabled { color:#5b6672; }
         self._off_status(f"Exporté : {os.path.basename(path)} ({len(t)} lignes)", "#81C784")
         self.logmsg(f"Enregistrement hors-ligne exporté : {path}")
 
+    STAT_ROWS = [("Tension", "V", "V", 4), ("Courant", "A", "I", 4), ("Puissance", "W", "P", 3),
+                 ("D+", "V", "DP", 3), ("D−", "V", "DN", 3), ("Température", "°C", "T", 1)]
+    STAT_COLS = ["Minimum", "Maximum", "Moyenne", "Actuel", "Écart (max − min)"]
+
     def _build_stats_tab(self):
-        self.stats = QTableWidget(6, 4)
-        self.stats.setHorizontalHeaderLabels(["Minimum", "Maximum", "Moyenne", "Actuel"])
-        self.stats.setVerticalHeaderLabels(["Tension (V)", "Courant (A)", "Puissance (W)",
-                                            "D+ (V)", "D− (V)", "Température (°C)"])
-        self.stats.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(10, 8, 10, 8)
+        v.setSpacing(8)
+        head = QHBoxLayout()
+        self.lbl_stats_info = QLabel("Aucune mesure depuis la remise à zéro")
+        self.lbl_stats_info.setObjectName("status")
+        head.addWidget(self.lbl_stats_info, 1)
+        b_copy = QPushButton("Copier le tableau")
+        b_copy.setToolTip("Copie le tableau (séparé par des tabulations) pour le coller dans Excel.")
+        b_copy.clicked.connect(self._stats_copy)
+        b_zero = QPushButton("↺ Remettre à zéro")
+        b_zero.setToolTip("Remet à zéro les statistiques et les compteurs mAh / Wh (Ctrl+Z).")
+        b_zero.clicked.connect(lambda: (self.reset_counters(True), self._refresh_stats()))
+        head.addWidget(b_copy)
+        head.addWidget(b_zero)
+        v.addLayout(head)
+
+        # colonne 0 = grandeur (pastille de la couleur des courbes), puis les valeurs
+        self.stats = QTableWidget(len(self.STAT_ROWS), len(self.STAT_COLS) + 1)
+        self.stats.setObjectName("statsTable")
+        self.stats.setHorizontalHeaderLabels(["Grandeur"] + self.STAT_COLS)
+        self.stats.horizontalHeaderItem(0).setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self._stat_items = []
+        for r, (name, unit, ck, _) in enumerate(self.STAT_ROWS):
+            lab = QLabel(f"<span style='color:{COLORS[ck]};font-size:15px;'>●</span>&nbsp;&nbsp;"
+                         f"{name} <span style='color:#9aa5b1;'>({unit})</span>")
+            lab.setObjectName("statName")
+            self.stats.setCellWidget(r, 0, lab)
+            self.stats.setItem(r, 0, QTableWidgetItem(""))
+            row = []
+            for c in range(len(self.STAT_COLS)):
+                it = QTableWidgetItem("—")
+                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if c == 3:
+                    it.setForeground(QColor(COLORS[ck]))
+                self.stats.setItem(r, c + 1, it)
+                row.append(it)
+            self._stat_items.append(row)
+        hh = self.stats.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.Stretch)
+        hh.setSectionResizeMode(0, QHeaderView.Fixed)
+        hh.resizeSection(0, 190)
+        hh.setDefaultAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        vh = self.stats.verticalHeader()
+        vh.setSectionResizeMode(QHeaderView.Fixed)
+        vh.setDefaultSectionSize(40)
+        vh.setVisible(False)
         self.stats.setEditTriggers(QTableWidget.NoEditTriggers)
-        f = QFont("Consolas", 13)
-        self.stats.setFont(f)
-        return self.stats
+        self.stats.setAlternatingRowColors(True)
+        self.stats.setShowGrid(False)
+        self.stats.setFocusPolicy(Qt.NoFocus)
+        self.stats.setSelectionMode(QTableWidget.NoSelection)
+        self.stats.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.stats.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.stats.setFixedHeight(hh.sizeHint().height() + 40 * len(self.STAT_ROWS) + 4)
+        v.addWidget(self.stats)
+        note = QLabel("Minimum, maximum et moyenne portent sur toutes les mesures reçues (~100/s) "
+                      "depuis la dernière remise à zéro. « Actuel » suit le lissage choisi dans "
+                      "Réglages › Affichage.")
+        note.setObjectName("hint")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        v.addStretch(1)
+        self.stats_page = page
+        self._stats_cur = None
+        return page
+
+    def _refresh_stats(self, cur=None):
+        if cur is not None:
+            self._stats_cur = cur
+        if not self.st_n:
+            for row in self._stat_items:
+                for it in row:
+                    it.setText("—")
+            self.lbl_stats_info.setText("Aucune mesure depuis la remise à zéro")
+            return
+        avg = self.st_sum / self.st_n
+        cur = self._stats_cur
+        for r, (_, unit, _, dec) in enumerate(self.STAT_ROWS):
+            vals = (self.st_min[r], self.st_max[r], avg[r],
+                    cur[r] if cur is not None else float("nan"), self.st_max[r] - self.st_min[r])
+            for c, val in enumerate(vals):
+                self._stat_items[r][c].setText(fmt_num(val, dec) if math.isfinite(val) else "—")
+        rate = self.acq.rate if self.acq and self.acq.rate > 0 else 100.0
+        self.lbl_stats_info.setText(f"{self.st_n:,} mesures".replace(",", " ")
+                                    + f" · environ {fmt_dur(self.st_n / rate)} d'acquisition")
+
+    def _stats_copy(self):
+        lines = ["\t".join(["Grandeur"] + self.STAT_COLS)]
+        for r, (name, unit, _, _) in enumerate(self.STAT_ROWS):
+            lines.append("\t".join([f"{name} ({unit})"] + [it.text() for it in self._stat_items[r]]))
+        QApplication.clipboard().setText("\n".join(lines))
+        self.logmsg("Statistiques copiées dans le presse-papiers")
 
     # ---------------------------------------------------------------- acquisition
     def start_acq(self, demo):
@@ -2322,8 +2568,262 @@ QPushButton:disabled { color:#5b6672; }
             if hasattr(self, "trig_timer") and self.trig_target:
                 self._trigger_finished(False, "Interrompu : appareil déconnecté")
 
+    # ---------------------------------------------------------------- journal
+    LOG_FILTERS = [("Tout", None), ("Alarmes et erreurs", {"alarm", "error", "warn"}),
+                   ("Alarmes seulement", {"alarm"})]
+
+    def _build_journal_tab(self):
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(10, 8, 10, 8)
+        v.setSpacing(8)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Afficher"))
+        self.cb_log_filter = QComboBox()
+        for name, _ in self.LOG_FILTERS:
+            self.cb_log_filter.addItem(name)
+        self.cb_log_filter.currentIndexChanged.connect(self._log_rebuild)
+        row.addWidget(self.cb_log_filter)
+        self.lbl_log_count = QLabel("")
+        self.lbl_log_count.setObjectName("status")
+        row.addWidget(self.lbl_log_count, 1)
+        for text, tip, fn in (("Copier", "Copier le journal affiché", self._log_copy),
+                              ("Exporter…", "Enregistrer tout le journal dans un fichier texte",
+                               self._log_export),
+                              ("Effacer", "Vider le journal", self._log_clear)):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        v.addLayout(row)
+        self.log = QPlainTextEdit(readOnly=True)
+        self.log.setObjectName("logView")
+        self.log.setMaximumBlockCount(5000)
+        self.log.setPlaceholderText("Les événements (connexion, alarmes, déclenchements, "
+                                    "enregistrements…) apparaîtront ici.")
+        v.addWidget(self.log, 1)
+        if not hasattr(self, "_log_entries"):
+            self._log_entries = deque(maxlen=5000)
+            self._log_alarms = 0
+        self._log_update_count()
+        return page
+
     def logmsg(self, text):
-        self.log.appendPlainText(f"{datetime.now():%H:%M:%S}  {text}")
+        if not hasattr(self, "_log_entries"):
+            self._log_entries = deque(maxlen=5000)
+            self._log_alarms = 0
+        line = (f"{datetime.now():%H:%M:%S}", str(text))
+        # compteur d'alarmes tenu a jour sans reparcourir tout le journal
+        if len(self._log_entries) == self._log_entries.maxlen                 and log_level(self._log_entries[0][1])[0] == "alarm":
+            self._log_alarms -= 1
+        if log_level(line[1])[0] == "alarm":
+            self._log_alarms += 1
+        self._log_entries.append(line)
+        if hasattr(self, "log") and self._log_visible(line[1]):
+            self._log_append(*line)
+        if hasattr(self, "lbl_log_count"):
+            self._log_update_count()
+
+    def _log_visible(self, text):
+        allowed = self.LOG_FILTERS[self.cb_log_filter.currentIndex()][1]
+        return allowed is None or log_level(text)[0] in allowed
+
+    def _log_append(self, ts, text):
+        _, color, bold = log_level(text)
+        weight = "font-weight:700;" if bold else ""
+        self.log.appendHtml(f'<span style="color:#8d99a6;">{ts}</span>&nbsp;&nbsp;'
+                            f'<span style="color:{color};{weight}">{_html.escape(text)}</span>')
+
+    def _log_rebuild(self):
+        self.log.clear()
+        for ts, text in self._log_entries:
+            if self._log_visible(text):
+                self._log_append(ts, text)
+        self._log_update_count()
+
+    def _log_update_count(self):
+        n = len(self._log_entries)
+        al = self._log_alarms
+        self.lbl_log_count.setText(f"{n} événement{'s' if n > 1 else ''}"
+                                   + (f" · {al} alarme{'s' if al > 1 else ''}" if al else ""))
+
+    def _log_text(self):
+        return "\n".join(f"{ts}  {t}" for ts, t in self._log_entries)
+
+    def _log_copy(self):
+        QApplication.clipboard().setText(self.log.toPlainText())
+
+    def _log_export(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Exporter le journal", os.path.join(
+            os.path.expanduser("~"), "Documents", f"FNB58_journal_{datetime.now():%Y-%m-%d_%H-%M-%S}.txt"),
+            "Texte (*.txt)")
+        if path:
+            with open(path, "w", encoding="utf-8-sig") as f:
+                f.write(f"{APP_NAME} {VERSION} — journal du {datetime.now():%Y-%m-%d}\n"
+                        + self._log_text() + "\n")
+            self.logmsg(f"Journal exporté : {path}")
+
+    def _log_clear(self):
+        self._log_entries.clear()
+        self._log_alarms = 0
+        self.log.clear()
+        self._log_update_count()
+
+    # ---------------------------------------------------------------- aide / premier lancement
+    def _install_polish(self):
+        """Icone, aide F1 (bouton « ? » a cote des onglets) et indication de premier lancement."""
+        self.setWindowIcon(app_icon())
+        self.act_help = QAction("Aide / À propos", self, triggered=self.show_about)
+        self.act_help.setShortcut(QKeySequence("F1"))
+        self.act_help.setShortcutContext(Qt.ApplicationShortcut)
+        self.addAction(self.act_help)
+
+        corner = QWidget()
+        corner.setObjectName("tabCorner")
+        h = QHBoxLayout(corner)
+        h.setContentsMargins(0, 0, 4, 2)
+        h.setSpacing(6)
+        self.hint_box = QFrame()
+        self.hint_box.setObjectName("hintChip")
+        hb = QHBoxLayout(self.hint_box)
+        hb.setContentsMargins(10, 0, 2, 0)
+        hb.setSpacing(4)
+        msg = QLabel("Branchez le port <b>PC</b> du FNB58")
+        msg.setObjectName("hintText")
+        tip = ("<b>Aucun FNB58 détecté.</b><br>Reliez le port USB marqué <b>PC</b> du testeur à "
+               "l'ordinateur avec un câble de données. La connexion est automatique, sans pilote "
+               "(FNB58, FNB48S, FNB48, C1).<br><br>Pour découvrir le logiciel sans appareil, "
+               "essayez le mode <b>Démo</b>. Aide complète : <b>F1</b>.")
+        self.hint_box.setToolTip(tip)
+        self._hint_tip = tip
+        b_demo = QToolButton(text="Essayer la démo")
+        b_demo.setObjectName("hintAction")
+        b_demo.setCursor(Qt.PointingHandCursor)
+        b_demo.clicked.connect(self._hint_demo)
+        b_x = QToolButton(text="✕")
+        b_x.setObjectName("hintClose")
+        b_x.setToolTip("Masquer cette indication")
+        b_x.setCursor(Qt.PointingHandCursor)
+        b_x.clicked.connect(self._hint_dismiss)
+        hb.addWidget(msg)
+        hb.addWidget(b_demo)
+        hb.addWidget(b_x)
+        h.addWidget(self.hint_box)
+        b_help = QToolButton(text="?")
+        b_help.setObjectName("helpButton")
+        b_help.setToolTip("Aide, raccourcis et à propos (F1)")
+        b_help.setCursor(Qt.PointingHandCursor)
+        b_help.clicked.connect(self.show_about)
+        h.addWidget(b_help)
+        self._hint_parts = (msg, b_demo, b_x, b_help)
+        self.tabs.setCornerWidget(corner, Qt.TopRightCorner)
+        self._hint_dismissed = False
+        self.hint_box.setVisible(False)
+        self._hint_timer = QTimer(self, interval=400, timeout=self._hint_refresh)
+        self._hint_timer.start()
+        self.tabs.currentChanged.connect(
+            lambda _: self.tabs.currentWidget() is self.stats_page and self._refresh_stats())
+
+    def _hint_refresh(self):
+        absent = not self.connected and not self.act_demo.isChecked()
+        show = absent and not self._hint_dismissed
+        msg, b_demo, b_x, b_help = self._hint_parts
+        # place restante a droite des onglets : on retire le texte, puis la bulle, plutot que
+        # de faire defiler les onglets (fenetre etroite, onglets renommes...)
+        free = self.tabs.width() - self.tabs.tabBar().sizeHint().width() - b_help.sizeHint().width() - 28
+        rest = b_demo.sizeHint().width() + b_x.sizeHint().width() + 20
+        msg_ok = rest + msg.sizeHint().width() + 4 <= free
+        show = show and rest <= free
+        changed = False
+        if msg.isHidden() == msg_ok:
+            msg.setHidden(not msg_ok)
+            changed = True
+        if self.hint_box.isHidden() == show:
+            self.hint_box.setHidden(not show)
+            changed = True
+        if changed:
+            self.hint_box.adjustSize()
+            self.tabs.cornerWidget(Qt.TopRightCorner).adjustSize()
+        tip = self._hint_tip if absent else ""
+        if self.lbl_status.toolTip() != tip:
+            self.lbl_status.setToolTip(tip)
+
+    def _hint_demo(self):
+        self.act_demo.setChecked(True)
+        self.toggle_demo(True)
+        self._hint_refresh()
+
+    def _hint_dismiss(self):
+        self._hint_dismissed = True
+        self._hint_refresh()
+
+    def _shortcut_rows(self):
+        rows = []
+        for a in self.findChildren(QAction):
+            ks = a.shortcut()
+            if ks.isEmpty():
+                continue
+            name = a.text().replace("&", "").lstrip("●⏸▶↺■⇩⚡ ").strip()
+            keys = ks.toString(QKeySequence.NativeText).replace("Space", "Espace")
+            if (keys, name) not in rows:
+                rows.append((keys, name))
+        rows.sort(key=lambda r: (r[0] != "F1", len(r[0]) > 3, r[0]))
+        return rows
+
+    def show_about(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Aide — {APP_NAME}")
+        dlg.setWindowIcon(app_icon())
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(16, 14, 16, 12)
+        v.setSpacing(10)
+        head = QHBoxLayout()
+        ico = QLabel()
+        ico.setPixmap(app_icon().pixmap(56, 56))
+        head.addWidget(ico)
+        title = QLabel(f"<span style='font-size:19px;font-weight:700;'>{APP_NAME}</span>"
+                       f"&nbsp;&nbsp;<span style='color:#9aa5b1;'>version {VERSION}</span><br>"
+                       "<span style='color:#b8c2cc;'>Logiciel PC pour testeurs USB FNIRSI "
+                       "FNB58 · FNB48S · FNB48 · C1</span>")
+        head.addWidget(title, 1)
+        v.addLayout(head)
+        keys = "".join(f"<tr><td style='padding:2px 14px 2px 0;'><code>{_html.escape(k)}</code></td>"
+                       f"<td>{_html.escape(n)}</td></tr>" for k, n in self._shortcut_rows())
+        body = QTextBrowser()
+        body.setObjectName("aboutText")
+        body.setOpenExternalLinks(False)
+        body.setHtml(f"""
+<h3>Fonctions</h3>
+<ul>
+<li>Mesure en direct par USB (HID, sans pilote) : tension, courant, puissance, résistance, D+/D−,
+température, environ 100 mesures par seconde, reconnexion automatique.</li>
+<li>Graphiques temps réel (10 s à toute la session), curseur, axe Y auto, figer l'affichage.</li>
+<li>Statistiques min / max / moyenne, compteurs mAh et Wh, session de charge avec fin auto.</li>
+<li>Alarmes tension / courant / puissance / température (carte rouge, son, Journal).</li>
+<li>Enregistrement CSV en continu, export CSV, capture PNG, format Excel FR.</li>
+<li>Déclenchement QC 2.0, QC 3.0, Huawei FCP / SCP, Samsung AFC, avec plan d'étapes.</li>
+<li>Import de l'enregistrement hors-ligne de l'appareil.</li>
+<li>Estimation du mode de charge d'après VBUS et D+/D− (indicative).</li>
+</ul>
+<h3>Raccourcis clavier</h3>
+<table>{keys}</table>
+<h3>Limites connues</h3>
+<p>Le <b>déclenchement USB-PD</b> (PD, PPS) et la <b>lecture des messages PD</b> ne sont pas
+accessibles par la liaison USB de cet appareil : ils se font seulement depuis le menu du FNB58,
+sur son écran. Le « mode de charge » affiché ici est une estimation, pas une lecture du protocole.</p>
+<h3>Pour commencer</h3>
+<p>Reliez le port USB marqué <b>PC</b> du testeur à l'ordinateur (câble de données). Sans appareil,
+le mode <b>Démo</b> génère des mesures simulées.</p>
+""")
+        v.addWidget(body, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.button(QDialogButtonBox.Close).setText("Fermer")
+        bb.rejected.connect(dlg.reject)
+        v.addWidget(bb)
+        avail = self.screen().availableGeometry() if self.screen() else None
+        h = min(600, int(avail.height() * 0.88)) if avail else 600
+        dlg.resize(640, h)
+        dlg.exec()
 
     # ---------------------------------------------------------------- traitement
     def reset_counters(self, log=True):
@@ -2699,15 +3199,8 @@ QPushButton:disabled { color:#5b6672; }
         else:
             self.lbl_sess.setText("Session : comptage continu")
 
-        if self.st_n and self.tabs.currentIndex() == 1:
-            avg = self.st_sum / self.st_n
-            cur = [v, i, p, m[C_DP], m[C_DN], m[C_TEMP]]
-            decs = [4, 4, 3, 3, 3, 1]
-            for r in range(6):
-                for c, val in enumerate((self.st_min[r], self.st_max[r], avg[r], cur[r])):
-                    item = QTableWidgetItem(fmt_num(val, decs[r]))
-                    item.setTextAlignment(Qt.AlignCenter)
-                    self.stats.setItem(r, c, item)
+        if self.tabs.currentWidget() is self.stats_page:
+            self._refresh_stats([v, i, p, m[C_DP], m[C_DN], m[C_TEMP]])
 
     # ---------------------------------------------------------------- reglages
     def _settings_widgets(self):
@@ -2769,32 +3262,138 @@ QPushButton:disabled { color:#5b6672; }
         e.accept()
 
 
+# Theme sombre. Palette : fond #14181d, surfaces #1a1f25 / #1e2329, bordures #2a313a / #343e4a,
+# texte #dfe6ec, texte secondaire #9aa5b1 (contraste >= 6:1 sur le fond), accent #4FC3F7.
+# Les etats (focus, survol, desactive) ne changent que les couleurs : aucune taille ne bouge.
 DARK_QSS = """
 QWidget { background:#14181d; color:#dfe6ec; font-size:13px; }
-QGroupBox { border:1px solid #2a313a; border-radius:8px; margin-top:12px; padding:8px 6px 6px 6px; }
-QGroupBox::title { subcontrol-origin: margin; left:10px; padding:0 4px; color:#9aa5b1; }
-QToolBar { background:#1a1f25; border:none; spacing:4px; padding:4px; }
-QToolButton { padding:5px 10px; border-radius:6px; }
+QLabel, QCheckBox, QRadioButton { background:transparent; }
+QLabel:disabled, QCheckBox:disabled { color:#6b7785; }
+QLabel#hint { color:#9aa5b1; font-size:12px; }
+QLabel#status { color:#b8c2cc; }
+
+QToolTip { background:#232a33; color:#eef2f5; border:1px solid #3a4450; padding:5px 7px; border-radius:4px; }
+
+QGroupBox { border:1px solid #2a313a; border-radius:8px; margin-top:12px; padding:10px 8px 8px 8px; }
+QGroupBox::title { subcontrol-origin: margin; left:10px; padding:0 5px; color:#b8c2cc; font-weight:600; }
+
+QToolBar { background:#1a1f25; border:none; border-bottom:1px solid #232a33; spacing:4px; padding:4px; }
+QToolBar > .QWidget { background:transparent; }
+QToolButton { padding:5px 10px; border-radius:6px; border:1px solid transparent; }
 QToolButton:hover { background:#2a313a; }
+QToolButton:pressed { background:#323b46; }
+QToolButton:focus { border-color:#4FC3F7; }
 QToolButton:checked { background:#7a2228; }
-QTabWidget::pane { border:1px solid #2a313a; border-radius:6px; }
-QTabBar::tab { background:#1a1f25; padding:7px 16px; border-top-left-radius:6px; border-top-right-radius:6px; }
-QTabBar::tab:selected { background:#2a313a; }
-QComboBox, QSpinBox, QDoubleSpinBox { background:#1e2329; border:1px solid #2f3742; border-radius:5px; padding:3px 6px; }
-QTableWidget { gridline-color:#2a313a; }
-QHeaderView::section { background:#1e2329; padding:5px; border:none; color:#9aa5b1; }
-QPlainTextEdit { font-family:Consolas,monospace; }
-QStatusBar { color:#81C784; }
+QToolButton:disabled { color:#5f6b78; }
+
+QPushButton { background:#232a33; border:1px solid #343e4a; border-radius:6px; padding:5px 12px; }
+QPushButton:hover { background:#2c3540; border-color:#46525f; }
+QPushButton:pressed { background:#1b2129; }
+QPushButton:focus { border-color:#4FC3F7; }
+QPushButton:disabled { background:#1a1f25; color:#5f6b78; border-color:#262d35; }
+
+QTabWidget::pane { border:1px solid #2a313a; border-radius:6px; top:-1px; }
+QTabBar::tab { background:transparent; color:#9aa5b1; padding:7px 16px; border:none;
+               border-bottom:2px solid transparent; border-top-left-radius:6px; border-top-right-radius:6px; }
+QTabBar::tab:hover:!selected { background:#1a1f25; color:#dfe6ec; }
+QTabBar::tab:selected { background:#222930; color:#ffffff; border-bottom:2px solid #4FC3F7; }
+QTabBar::tab:focus { color:#ffffff; }
+
+QComboBox, QAbstractSpinBox, QLineEdit { background:#1e2329; border:1px solid #343e4a; border-radius:5px;
+               padding:3px 6px; selection-background-color:#24506a; selection-color:#ffffff; }
+QComboBox:hover, QAbstractSpinBox:hover, QLineEdit:hover { border-color:#46525f; }
+QComboBox:focus, QComboBox:on, QAbstractSpinBox:focus, QLineEdit:focus { border-color:#4FC3F7; }
+QComboBox:disabled, QAbstractSpinBox:disabled, QLineEdit:disabled { background:#191d22; color:#5f6b78; border-color:#262d35; }
+QComboBox { padding-right:24px; }
+QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:center right; width:22px; border:none; }
+QComboBox::down-arrow { image:url("@UI@/down.svg"); width:12px; height:12px; }
+QComboBox::down-arrow:disabled { image:url("@UI@/down_off.svg"); }
+QComboBox QAbstractItemView { background:#1e2329; color:#dfe6ec; border:1px solid #3a4450; padding:2px;
+               outline:0; selection-background-color:#24506a; selection-color:#ffffff; }
+QAbstractSpinBox { padding-right:22px; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { subcontrol-origin:border; width:20px;
+               background:#232a33; border-left:1px solid #343e4a; }
+QAbstractSpinBox::up-button { subcontrol-position:top right; border-top-right-radius:5px; }
+QAbstractSpinBox::down-button { subcontrol-position:bottom right; border-bottom-right-radius:5px; }
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background:#2f3843; }
+QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed { background:#1b2129; }
+QAbstractSpinBox::up-arrow { image:url("@UI@/up.svg"); width:10px; height:10px; }
+QAbstractSpinBox::down-arrow { image:url("@UI@/down.svg"); width:10px; height:10px; }
+QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off { image:url("@UI@/up_off.svg"); }
+QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off { image:url("@UI@/down_off.svg"); }
+
+QCheckBox { spacing:7px; }
 QCheckBox::indicator { width:15px; height:15px; border:1px solid #5b6672; border-radius:3px; background:#1e2329; }
-QCheckBox::indicator:checked { background:#4FC3F7; border-color:#4FC3F7; }
-QCheckBox::indicator:disabled { background:#2a313a; }
-"""
+QCheckBox::indicator:hover { border-color:#8a96a3; }
+QCheckBox:focus { color:#ffffff; }
+QCheckBox::indicator:focus { border-color:#4FC3F7; }
+QCheckBox::indicator:checked { background:#4FC3F7; border-color:#4FC3F7; image:url("@UI@/check.svg"); }
+QCheckBox::indicator:disabled { background:#2a313a; border-color:#3a4450; }
+QCheckBox::indicator:checked:disabled { background:#3d6578; border-color:#3d6578; }
+
+QProgressBar { background:#1e2329; border:1px solid #343e4a; border-radius:5px; text-align:center;
+               color:#eef2f5; min-height:18px; }
+QProgressBar::chunk { background:#1f6f99; border-radius:4px; }
+
+QTableView { background:#171c22; alternate-background-color:#1b2128; gridline-color:#262d35;
+             border:1px solid #2a313a; border-radius:6px; selection-background-color:#24506a; selection-color:#ffffff; }
+QHeaderView { background:#1e2329; border:none; }
+QHeaderView::section { background:#1e2329; color:#9aa5b1; padding:5px 8px; border:none;
+             border-bottom:1px solid #2a313a; }
+QHeaderView::section:vertical { border-bottom:none; border-right:1px solid #2a313a; }
+QTableCornerButton::section { background:#1e2329; border:none; border-bottom:1px solid #2a313a; }
+QTableWidget#statsTable { font-family:Consolas,monospace; font-size:15px; }
+QTableWidget#statsTable QHeaderView::section { font-family:"Segoe UI"; font-size:13px; padding:5px 12px; }
+QLabel#statName { font-family:"Segoe UI"; font-size:13px; padding-left:12px; color:#dfe6ec; }
+
+QPlainTextEdit, QTextBrowser { background:#101418; border:1px solid #2a313a; border-radius:6px;
+             selection-background-color:#24506a; selection-color:#ffffff; }
+QPlainTextEdit { font-family:Consolas,monospace; }
+QPlainTextEdit:focus, QTextBrowser:focus { border-color:#3b5566; }
+QTextBrowser { padding:4px 8px; }
+
+QScrollBar:vertical { background:transparent; width:11px; margin:2px; }
+QScrollBar:horizontal { background:transparent; height:11px; margin:2px; }
+QScrollBar::handle:vertical { background:#3a4450; border-radius:3px; min-height:28px; }
+QScrollBar::handle:horizontal { background:#3a4450; border-radius:3px; min-width:28px; }
+QScrollBar::handle:hover { background:#52606e; }
+QScrollBar::handle:pressed { background:#64748a; }
+QScrollBar::add-line, QScrollBar::sub-line { width:0; height:0; border:none; background:none; }
+QScrollBar::add-page, QScrollBar::sub-page { background:none; }
+
+QMenu { background:#1e2329; border:1px solid #3a4450; padding:4px; }
+QMenu::item { padding:5px 22px 5px 14px; border-radius:4px; }
+QMenu::item:selected { background:#24506a; }
+QMenu::item:disabled { color:#5f6b78; }
+QMenu::separator { height:1px; background:#2a313a; margin:4px 8px; }
+
+QStatusBar { background:#1a1f25; color:#81C784; border-top:1px solid #232a33; }
+QDialog, QMessageBox { background:#171c22; }
+
+QWidget#tabCorner { background:transparent; }
+QFrame#hintChip { background:#2a2516; border:1px solid #6b5a2a; border-radius:6px; }
+QLabel#hintText { color:#ffe0a3; }
+QToolButton#hintAction { color:#4FC3F7; font-weight:600; padding:2px 8px; }
+QToolButton#hintAction:hover { background:#3a3320; }
+QToolButton#hintClose { color:#c9b98f; padding:2px 6px; }
+QToolButton#hintClose:hover { background:#3a3320; color:#ffffff; }
+QToolButton#helpButton { background:#232a33; border:1px solid #343e4a; border-radius:13px; min-width:16px;
+             font-weight:700; color:#b8c2cc; padding:2px 6px; }
+QToolButton#helpButton:hover { background:#2c3540; color:#ffffff; border-color:#4FC3F7; }
+""".replace("@UI@", _ui_assets())
 
 
 def main():
     pg.setConfigOptions(antialias=False, foreground="#b0bec5")
+    if sys.platform == "win32":       # icone propre dans la barre des taches (et pas celle de Python)
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("leonseg.FNB58Studio")
+        except Exception:  # noqa: BLE001
+            pass
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    app.setWindowIcon(app_icon())
     app.setStyle("Fusion")
     app.setStyleSheet(DARK_QSS)
     w = Main()
