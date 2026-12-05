@@ -537,6 +537,25 @@ def guess_charge_mode(v, i, dp, dn):
     return level, data
 
 
+PD_FIXED_MV = (5000, 9000, 12000, 15000, 20000, 28000, 36000, 48000)
+
+
+def pd_level(v):
+    """Niveau USB-PD d'apres VBUS mesure (V) -> (cle, libelle, tension nominale en mV ou None).
+
+    cle : « none » (pas de VBUS), « 5v » (defaut), « fixed » (palier PD fixe), « pps » (PPS / AVS).
+    Tolerance d'un palier fixe : max(0,3 V ; 5 %)."""
+    if v is None or v < 0.5:
+        return "none", "Pas de VBUS", None
+    for mv in PD_FIXED_MV:
+        nom = mv / 1000
+        if abs(v - nom) <= max(0.3, 0.05 * nom):
+            if mv == 5000:
+                return "5v", "5 V (par défaut)", mv
+            return "fixed", f"PD fixe {mv // 1000} V", mv
+    return "pps", f"PPS / AVS ≈ {fmt_num(v, 2)} V", int(round(v * 50)) * 20
+
+
 # ----------------------------------------------------------------------------- identite / theme
 import html as _html          # noqa: E402
 import tempfile               # noqa: E402
@@ -1848,9 +1867,10 @@ class Main(QMainWindow):
         self.act_import = act("Importer l'enregistrement hors-ligne…", self._menu_import,
                               icon="arrow_download_20_regular")
         m.addAction(self.act_import)
-        self.act_trig_open = act("Déclencher…", lambda: self.tabs.setCurrentWidget(self._trig_page),
+        self.act_trig_open = act("Déclenchement…", lambda: self.tabs.setCurrentWidget(self._trig_page),
                                  icon="flash_20_regular")
-        self.act_release = act("Relâcher (retour 5 V)", self.on_release_clicked)
+        self.act_release = act("Relâcher le déclenchement", self.on_release_clicked,
+                               tip="Coupe le déclenchement envoyé depuis le PC (et le plan en cours)")
         m.addAction(self.act_trig_open)
         m.addAction(self.act_release)
         m.addSeparator()
@@ -2012,6 +2032,8 @@ class Main(QMainWindow):
                           "flash_20_regular", "text")
         elif self.connected and self.trig_target:
             t, ic, col = "Négociation…", "flash_20_regular", "warn"
+        elif self.connected and st == "pd" and getattr(self, "_pd_sb", ""):
+            t, ic, col = f"USB-PD · {self._pd_sb}", "flash_20_regular", "text"
         else:
             t, ic, col = "", None, None
         self._sb_set("trig_v", self.sb_trig.setVisible, bool(t))
@@ -2280,16 +2302,49 @@ class Main(QMainWindow):
         "nego": ("Négociation…", "warn"),
         "ok": ("Actif", "ok"),
         "fail": ("Échec", "error"),
-        "released": ("Relâché — 5 V", None),
+        "released": ("Relâché", None),
+        "pd": ("USB-PD", "ok"),
     }
     TRIG_NOTICE_LONG = (
-        "Branchez un chargeur compatible sur l'<b>entrée</b> du FNB58. La tension demandée "
-        "sort sur le port de <b>sortie</b> : débranchez ce qui ne la supporte pas.<br>"
-        "Protocoles pilotables par USB (comme le logiciel officiel) : QC 2.0, QC 3.0, "
-        "Huawei FCP, Huawei SCP, Samsung AFC. Le déclenchement USB-PD n'existe pas dans le "
-        "protocole USB de l'appareil (seulement depuis son menu).<br>"
-        "La réussite est vérifiée en surveillant VBUS ; 3 essais au maximum.")
+        "Branchez le chargeur sur l'<b>entrée</b> du FNB58. La tension négociée sort sur le "
+        "port de <b>sortie</b> : débranchez ce qui ne la supporte pas.<br>"
+        "<b>USB-PD</b> (5 à 48 V, PPS) : se demande seulement depuis le menu du FNB58, sur son "
+        "écran ; le protocole USB de l'appareil ne le permet pas. FNB58 Studio détecte et "
+        "confirme le niveau d'après VBUS. Un chargeur USB-C ne fournit aucune tension tant que "
+        "rien ne la demande (menu PD du FNB58 ou appareil branché en sortie).<br>"
+        "<b>Depuis le PC (expérimental)</b> : QC 2.0, QC 3.0, Huawei FCP / SCP, Samsung AFC, "
+        "comme le logiciel officiel. Nécessite un chargeur compatible (souvent un port USB-A). "
+        "Réussite vérifiée sur VBUS (±5 %), 3 essais au maximum. La commande peut figer "
+        "l'appareil (constaté en firmware V1.15 et V1.18), notamment si le chargeur ne prend "
+        "pas en charge le protocole demandé : vérifiez d'abord avec l'analyse de protocoles du "
+        "FNB58. Pour le relancer, coupez toute son alimentation 10 s.")
+    TRIG_NOTICE_PD = (
+        "Branchez le chargeur sur l'<b>entrée</b> du FNB58 ; la tension négociée sort sur le port de "
+        "<b>sortie</b>. L'USB-PD (5 à 48 V, PPS) se demande seulement depuis le menu du FNB58 : son "
+        "protocole USB ne le permet pas. FNB58 Studio détecte et confirme le niveau d'après VBUS. Un "
+        "chargeur USB-C ne fournit aucune tension tant que rien ne la demande.")
+    TRIG_NOTICE_PC = (
+        "Comme le logiciel officiel : QC 2.0, QC 3.0, Huawei FCP / SCP, Samsung AFC, avec un chargeur "
+        "compatible (souvent un port USB-A). Réussite vérifiée sur VBUS (±5 %), 3 essais au maximum. "
+        "<b>Expérimental :</b> la commande peut figer le FNB58 (constaté en firmware V1.15 et V1.18), "
+        "notamment si le chargeur ne prend pas en charge le protocole demandé : vérifiez d'abord avec "
+        "l'analyse de protocoles du FNB58. Pour le relancer, coupez toute son alimentation 10 s.")
+    TRIG_MODES = ("USB-PD — tension choisie dans le menu du FNB58",
+                  "QC / FCP / SCP / AFC — commandé depuis le PC (expérimental)")
+    PD_HELP = ("Sur le FNB58 : ouvrez le menu de déclenchement PD, choisissez la tension "
+               "(5, 9, 12, 15, 20 V, PPS…) et validez. L'appareil n'accepte pas cette demande "
+               "par USB : FNB58 Studio détecte et confirme ici la tension négociée.")
+    PD_NO_VBUS = ("Chargeur USB-C : aucune tension tant que rien ne la demande (activez le menu "
+                  "PD du FNB58 ou branchez un appareil en sortie)")
+    PC_RISK = ("La commande de déclenchement envoyée par le PC peut figer le FNB58 (écran figé, "
+               "plus de mesures), notamment si le chargeur ne prend pas en charge le protocole "
+               "demandé : vérifiez d'abord avec l'analyse de protocoles du FNB58. Pour le "
+               "relancer, il faut couper toute son alimentation 10 s.\n\nActiver quand même le "
+               "déclenchement depuis le PC pour cette session ?")
+    PC_CHARGER_HINT = "Nécessite un chargeur compatible QC / FCP / SCP / AFC (souvent un port USB-A)"
     TRIG_IDLE_TEXT = "Choisissez un protocole et une tension, puis « Déclencher »."
+    TRIG_PC_LOCKED_TEXT = "Cochez « Autoriser l'envoi depuis le PC » pour déclencher."
+    PD_IDLE_TEXT = "En attente : choisissez la tension dans le menu PD du FNB58."
 
     class _VoltSpin(QDoubleSpinBox):
         """Tension en V limitée aux paliers valides du protocole (flèches = palier suivant)."""
@@ -2373,12 +2428,53 @@ class Main(QMainWindow):
         self.btn_trig_info.toggled.connect(self.lbl_trig_details.setVisible)
         v.addWidget(self.lbl_trig_details)
 
+        # ---- mode : USB-PD (menu de l'appareil) / PC (experimental)
+        from PySide6.QtWidgets import QStackedWidget
+        mrow = QHBoxLayout()
+        mrow.setSpacing(8)
+        mrow.addWidget(QLabel("Mode"))
+        self.cb_trig_mode = QComboBox()
+        self.cb_trig_mode.addItems(self.TRIG_MODES)
+        self.cb_trig_mode.setToolTip("USB-PD : vous choisissez la tension sur le FNB58, l'app la "
+                                     "détecte.\nPC : QC 2.0 / 3.0, FCP, SCP, AFC envoyés par USB.")
+        mrow.addWidget(self.cb_trig_mode)
+        self.chk_trig_pc = QCheckBox("Autoriser l'envoi depuis le PC (peut figer l'appareil)")
+        self.chk_trig_pc.setToolTip(self.PC_RISK.replace("\n\n", "\n"))
+        self.chk_trig_pc.toggled.connect(self._on_trig_pc_toggled)
+        mrow.addWidget(self.chk_trig_pc)
+        mrow.addStretch(1)
+        v.addLayout(mrow)
+
         # ---- declenchement unique (a gauche) + etat / VBUS en direct (a droite)
         top = QHBoxLayout()
         top.setSpacing(24)
-        single = QGroupBox("Déclenchement unique")
-        g = QGridLayout(single)
-        g.setContentsMargins(0, 4, 0, 0)
+        single = QGroupBox("Déclenchement depuis le PC")
+        self.trig_single_box = single
+        sv = QVBoxLayout(single)
+        sv.setContentsMargins(0, 4, 0, 0)
+        self.trig_stack = QStackedWidget()
+        sv.addWidget(self.trig_stack)
+        pd_w = QWidget()
+        pdl = QVBoxLayout(pd_w)
+        pdl.setContentsMargins(0, 0, 0, 0)
+        pdl.setSpacing(8)
+        pd_help = QLabel(self.PD_HELP)
+        pd_help.setWordWrap(True)
+        pdl.addWidget(pd_help)
+        cap_pd = QLabel("Niveau détecté")
+        cap_pd.setObjectName("muted")
+        pdl.addWidget(cap_pd)
+        self.lbl_pd_level = QLabel("—")
+        self.lbl_pd_level.setFont(num_font(16))
+        pdl.addWidget(self.lbl_pd_level)
+        self.lbl_pd_note = QLabel("")
+        self.lbl_pd_note.setObjectName("muted")
+        self.lbl_pd_note.setWordWrap(True)
+        pdl.addWidget(self.lbl_pd_note)
+        pdl.addStretch(1)
+        pc_w = QWidget()
+        g = QGridLayout(pc_w)
+        g.setContentsMargins(0, 0, 0, 0)
         g.setHorizontalSpacing(8)
         g.setVerticalSpacing(8)
         self.cb_trig_proto = QComboBox()
@@ -2410,7 +2506,7 @@ class Main(QMainWindow):
         self.btn_trig.setObjectName("primary")
         self.btn_trig.setIconSize(QSize(16, 16))
         self.btn_trig.clicked.connect(self.on_trigger_clicked)
-        self.btn_release = QPushButton("Relâcher (retour 5 V)")
+        self.btn_release = QPushButton("Relâcher")
         self.btn_release.setToolTip("Toujours disponible : coupe le déclenchement (et le plan en cours)")
         self.btn_release.clicked.connect(self.on_release_clicked)
         g.addWidget(QLabel("Protocole"), 0, 0)
@@ -2424,15 +2520,23 @@ class Main(QMainWindow):
         btns.addWidget(self.btn_trig, 3)
         btns.addWidget(self.btn_release, 2)
         g.addLayout(btns, 3, 0, 1, 3)
+        self.lbl_pc_charger = QLabel(self.PC_CHARGER_HINT)
+        self.lbl_pc_charger.setObjectName("muted")
+        self.lbl_pc_charger.setWordWrap(True)
+        g.addWidget(self.lbl_pc_charger, 4, 0, 1, 3)
         hint = QLabel("VBUS vérifié automatiquement (±5 %) en 4 s, 3 essais max. "
                       "Confirmation demandée au-delà de 5,5 V.")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
-        g.addWidget(hint, 4, 0, 1, 3, Qt.AlignTop)
+        g.addWidget(hint, 5, 0, 1, 3, Qt.AlignTop)
         # details ouverts : ils contiennent deja cette info, on rend la place au plan
         self.btn_trig_info.toggled.connect(lambda on: hint.setVisible(not on))
+        self.btn_trig_info.toggled.connect(lambda on: self.lbl_pc_charger.setVisible(not on))
         g.setColumnStretch(2, 1)
-        g.setRowStretch(4, 1)
+        g.setRowStretch(5, 1)
+        self.trig_stack.addWidget(pd_w)
+        self.trig_stack.addWidget(pc_w)
+        self.cb_trig_mode.currentIndexChanged.connect(self._on_trig_mode)
         top.addWidget(single, 5)
 
         live = QGroupBox("État et VBUS en direct")
@@ -2494,6 +2598,7 @@ class Main(QMainWindow):
 
         # ---- plan d'etapes : barre d'outils au-dessus du tableau, commandes en dessous
         plan = QGroupBox("Plan d'étapes (déclenchement intelligent)")
+        self.plan_box = plan
         pl = QVBoxLayout(plan)
         pl.setContentsMargins(0, 4, 0, 0)
         pl.setSpacing(4)
@@ -2547,7 +2652,7 @@ class Main(QMainWindow):
         self.plan_table.setEditTriggers(QTableWidget.DoubleClicked | QTableWidget.EditKeyPressed)
         self.plan_table.setToolTip("Double-clic sur une durée : la modifier.\n"
                                    "Double-clic sur un protocole ou une tension : "
-                                   "le recharger dans « Déclenchement unique ».")
+                                   "le recharger dans « Déclenchement depuis le PC ».")
         self.plan_table.setMinimumHeight(70)
 
         class _DurDelegate(QStyledItemDelegate):
@@ -2623,9 +2728,16 @@ class Main(QMainWindow):
         self.plan_timer = QTimer(self, singleShot=True, timeout=self._plan_next)
         self.plan_idx = -1
         self.plan_remaining_ms = None
+        self._release_gen = 0         # invalide les messages « Relâché » differes
+        self._pd_shown = None         # (cle, mV nominal) affiche en mode USB-PD
+        self._pd_cand = None          # (cle, mV, t) candidat au journal (anti-rebond 0,7 s)
+        self._pd_logged = None
+        self._trig_mode_ready = False
         self._fill_trig_volts(0)
         self._plan_update_total()
         self.trig_ui_timer = QTimer(self, interval=250, timeout=self._trig_tick)
+        self._on_trig_mode(self.cb_trig_mode.currentIndex())     # mode par defaut : USB-PD
+        self._trig_mode_ready = True
         self.trig_ui_timer.start()
         return w
 
@@ -2703,9 +2815,77 @@ class Main(QMainWindow):
             f"recevra cette tension.")
         return r == QMessageBox.Yes
 
+    # ---- mode USB-PD (menu de l'appareil) / depuis le PC (experimental)
+    def _pc_mode(self):
+        return self.cb_trig_mode.currentIndex() == 1
+
+    def _pc_send_allowed(self):
+        """Seule porte vers la commande de declenchement (0x88) : mode PC, appareil connecte
+        et envoi autorise par la case a cocher. -> (autorise, raison du refus)."""
+        if not self._pc_mode():
+            return False, "mode USB-PD (la tension se choisit dans le menu du FNB58)"
+        if not (self.connected and self.acq):
+            return False, "aucun appareil connecté"
+        if not self.chk_trig_pc.isChecked():
+            return False, "envoi depuis le PC non autorisé (case à cocher)"
+        return True, ""
+
+    def _stop_pc_activity(self, text):
+        """Arrete plan / negociation / declenchement envoyes depuis le PC (et relache)."""
+        if self._plan_active():
+            self.plan_stop(text)
+        elif self.trig_target or self.trig_active:
+            self._do_release()
+
+    def _on_trig_mode(self, idx):
+        pc = idx == 1
+        if not pc:
+            self._stop_pc_activity("Plan arrêté (passage en mode USB-PD)")
+        self.trig_stack.setCurrentIndex(1 if pc else 0)
+        self.lbl_trig_details.setText(self.TRIG_NOTICE_PC if pc else self.TRIG_NOTICE_PD)
+        self.trig_single_box.setTitle("Déclenchement depuis le PC" if pc else "USB-PD — menu du FNB58")
+        self.chk_trig_pc.setVisible(pc)
+        self.plan_box.setEnabled(pc)
+        self.plan_box.setTitle("Plan d'étapes (déclenchement intelligent)" if pc else
+                               "Plan d'étapes — disponible en mode « depuis le PC »")
+        self.plan_box.setToolTip("" if pc else "Le plan d'étapes utilise le déclenchement depuis le "
+                                               "PC : choisissez ce mode pour l'utiliser.")
+        self._pd_shown = self._pd_cand = self._pd_logged = None
+        self._trig_ui_cache = {}
+        if pc:
+            self.trig_active = None
+            self._set_trig_state("idle", self.TRIG_IDLE_TEXT if self.chk_trig_pc.isChecked()
+                                 else self.TRIG_PC_LOCKED_TEXT, None)
+        else:
+            self._set_trig_state("pd", self.PD_IDLE_TEXT, None)
+        if self._trig_mode_ready:
+            self.logmsg("Mode de déclenchement : " + (
+                "depuis le PC (QC / FCP / SCP / AFC, expérimental)" if pc else "USB-PD (menu du FNB58)"))
+
+    def _on_trig_pc_toggled(self, on):
+        if on:
+            r = QMessageBox.question(self, "Déclenchement depuis le PC", self.PC_RISK,
+                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if r != QMessageBox.Yes:
+                self.chk_trig_pc.blockSignals(True)
+                self.chk_trig_pc.setChecked(False)
+                self.chk_trig_pc.blockSignals(False)
+                self.logmsg("Envoi depuis le PC laissé désactivé (avertissement non accepté)")
+                return
+            self.logmsg("Envoi depuis le PC autorisé pour cette session "
+                        "(expérimental : peut figer l'appareil)")
+        else:
+            self._stop_pc_activity("Plan arrêté (envoi depuis le PC désactivé)")
+            self.logmsg("Envoi depuis le PC désactivé")
+        if self._pc_mode() and self.trig_state == "idle":
+            self._set_trig_state("idle", self.TRIG_IDLE_TEXT if on else self.TRIG_PC_LOCKED_TEXT, None)
+        self._trig_tick()
+
     def do_trigger(self, proto, mv, confirm=True):
-        if not self.connected or not self.acq:
-            QMessageBox.warning(self, "Déclenchement", "Aucun appareil connecté.")
+        ok, why = self._pc_send_allowed()
+        if not ok:                                    # aucun chemin n'envoie 0x88 sans la case
+            self.logmsg(f"Déclenchement refusé : {why}")
+            self.flash(f"Déclenchement refusé : {why}")
             return False
         vals = TRIGGER_PROTOCOLS[proto][1]
         mv = min(vals, key=lambda x: abs(x - int(mv)))       # jamais hors des paliers valides
@@ -2713,6 +2893,7 @@ class Main(QMainWindow):
         if confirm and not self._confirm_voltage(mv):
             return False
         name = TRIGGER_PROTOCOLS[proto][0]
+        self._release_gen += 1
         self.acq.send_trigger(proto, mv)
         self.trig_target = [name, mv, 0, time.monotonic(), proto, False]
         self.trig_active = None
@@ -2726,13 +2907,24 @@ class Main(QMainWindow):
         self.do_trigger(proto, self.current_trig_mv())
 
     def _do_release(self):
-        if self.acq:
+        sent = bool(self.trig_target or self.trig_active or (self.acq and self.acq.trigger_active))
+        if self.acq and sent:          # rien n'a ete demande : on n'envoie rien a l'appareil
             self.acq.send_release()
         self.trig_timer.stop()
         self.trig_target = None
         self.trig_active = None
-        self._set_trig_state("released", "Relâché — retour à 5 V", None)
+        self._release_gen += 1
+        gen = self._release_gen
+        self._set_trig_state("released", "Relâché", None)
         self.logmsg("Déclenchement relâché")
+
+        def measured():                # tension reellement revenue, mesuree 1,5 s plus tard
+            if gen != self._release_gen or self.trig_state != "released":
+                return
+            v = self._vbus_now() if self.connected else None
+            self._set_trig_state("released", "Relâché — VBUS mesuré " + (
+                "indisponible" if v is None else f"{fmt_num(v, 2)} V"), None)
+        QTimer.singleShot(1500, self, measured)
 
     def on_release_clicked(self):
         if self._plan_active():
@@ -2773,7 +2965,7 @@ class Main(QMainWindow):
 
     def _trigger_failed(self, why):
         name, mv, tries, t0, proto, _ = self.trig_target
-        if tries < 2:
+        if tries < 2 and self._pc_send_allowed()[0]:
             self.trig_target = [name, mv, tries + 1, time.monotonic(), proto, False]
             self.acq.send_trigger(proto, mv)
             self.logmsg(f"Échec ({why}) — nouvel essai {tries + 2}/3")
@@ -2812,11 +3004,87 @@ class Main(QMainWindow):
             self._trig_ui_cache[key] = val
             fn(val)
 
+    PD_NOTES = {
+        "5v": "Aucune tension PD demandée (ou chargeur non PD) : choisissez-la dans le menu PD du FNB58.",
+        "fixed": "Tension fixe négociée depuis le menu PD du FNB58, confirmée sur VBUS.",
+        "pps": "Tension réglable (PPS / AVS) : la valeur suit le réglage du FNB58.",
+    }
+
+    def _pd_tick(self, conn):
+        """Mode USB-PD : niveau detecte d'apres VBUS -> (cle, nominal mV, cible mV, badge)."""
+        v = self._vbus_now() if conn else None
+        if not conn:
+            key, label, nom = "off", "—", None
+            note = "Branchez le FNB58 (port PC) ou activez la Démo."
+        elif v is None:
+            key, label, nom = "wait", "—", None
+            note = "En attente de mesures…"
+        else:
+            key, label, nom = pd_level(v)
+            note = self.PD_NO_VBUS if key == "none" else self.PD_NOTES[key]
+        active = key in ("fixed", "pps")
+        self._ui_set("pd_lvl", self.lbl_pd_level.setText, label)
+        self._ui_set("pd_lvl_c", self.lbl_pd_level.setStyleSheet,
+                     f"color:{T['ok'] if active else T['text']};")
+        self._ui_set("pd_note", self.lbl_pd_note.setText, note)
+        # journal : changement de niveau stable depuis au moins 0,7 s (anti-rebond)
+        now = time.monotonic()
+        cand = None
+        if key in ("none", "5v", "fixed"):
+            cand = (key, nom)
+        elif key == "pps":
+            cand = (key, int(round(v * 10)) * 100)
+        if cand is None:
+            self._pd_cand = None
+        elif self._pd_cand is None or self._pd_cand[:2] != cand:
+            self._pd_cand = (*cand, now)
+        elif now - self._pd_cand[2] >= 0.7 and self._pd_logged != cand:
+            self._pd_logged = cand
+            k, mv = cand
+            self.logmsg("USB-PD : " + ("pas de VBUS" if k == "none" else
+                                       "5 V (par défaut)" if k == "5v" else
+                                       f"{mv // 1000} V détecté" if k == "fixed" else
+                                       f"PPS / AVS ≈ {fmt_num(mv / 1000, 1)} V détecté"))
+        # etat (ligne sous la mini-courbe) : seulement quand le niveau change
+        shown = (key, nom if key != "pps" else None)
+        if shown != self._pd_shown:
+            self._pd_shown = shown
+            text, lvl = {
+                "off": (self.PD_IDLE_TEXT, None),
+                "wait": ("En attente de mesures…", None),
+                "none": ("Pas de VBUS sur l'entrée du FNB58.", None),
+                "5v": ("5 V par défaut : " + self.PD_IDLE_TEXT[len("En attente : "):], None),
+                "fixed": (f"USB-PD {fmt_num((nom or 0) / 1000, 0)} V détecté et confirmé sur VBUS.", "ok"),
+                "pps": ("PPS / AVS détecté : tension réglable, suivie en direct.", "ok"),
+            }[key]
+            self._set_trig_state("pd", text, lvl)
+        # cible du panneau en direct : palier fixe, ou valeur PPS stable
+        if key in ("5v", "fixed"):
+            tgt = nom
+        elif key == "pps" and self._pd_logged and self._pd_logged[0] == "pps":
+            tgt = self._pd_logged[1]
+        else:
+            tgt = None
+        if key == "fixed":
+            badge = (f"PD {nom // 1000} V", "ok")
+        elif key == "pps":
+            badge = (f"PPS {fmt_num(v, 1)} V", "ok")
+        elif key == "5v":
+            badge = ("5 V", None)
+        elif key == "none":
+            badge = ("Pas de VBUS", None)
+        else:
+            badge = ("Non connecté" if key == "off" else "En attente", None)
+        self._pd_sb = (f"{nom // 1000} V" if key == "fixed" else badge[0]) if active else ""
+        return tgt, badge
+
     def _trig_tick(self):
         """Rafraichit l'etat visible (pastille, VBUS en direct, boutons, progression du plan)."""
+        pc = self._pc_mode()
         if self.acq is not self._trig_acq:             # changement demo <-> appareil
             self._trig_acq = self.acq
-            if self.trig_target is None and self.trig_state in ("ok", "released", "fail"):
+            self._pd_shown = self._pd_cand = self._pd_logged = None
+            if pc and self.trig_target is None and self.trig_state in ("ok", "released", "fail"):
                 self.trig_active = None
                 self._set_trig_state("idle", self.TRIG_IDLE_TEXT, None)
                 return
@@ -2824,10 +3092,16 @@ class Main(QMainWindow):
         if not conn and self.trig_state == "ok":
             self.trig_active = None
             self.trig_state = "idle"
-        state = self.trig_state if conn else "off"
-        text, level = self.TRIG_STATES[state]
-        if state == "nego" and self.trig_target:
-            text = f"Négociation… {self.trig_target[2] + 1}/3"
+        if pc:
+            self._pd_sb = ""
+            state = self.trig_state if conn else "off"
+            text, level = self.TRIG_STATES[state]
+            if state == "nego" and self.trig_target:
+                text = f"Négociation… {self.trig_target[2] + 1}/3"
+            tgt_mv = (self.trig_target[1] if self.trig_target
+                      else self.trig_active[1] if self.trig_active else None)
+        else:
+            tgt_mv, (text, level) = self._pd_tick(conn)
         fg = T[level] if level else T["text_2"]
         bg = rgba(T[level], 0.14) if level else T["control"]
         self._ui_set("badge", self.lbl_trig_badge.setText, text)
@@ -2835,24 +3109,34 @@ class Main(QMainWindow):
                      f"background:{bg};color:{fg};border:1px solid {rgba(fg, 0.35)};"
                      f"border-radius:4px;padding:1px 10px;")
 
-        # ---- boutons
+        # ---- boutons (mode PC : connecte ET envoi autorise par la case a cocher)
         plan_on = self._plan_active()
         paused = self.plan_remaining_ms is not None
         busy = self.trig_target is not None
+        allowed = self.chk_trig_pc.isChecked()
         if not conn:
             why = "Aucun appareil connecté (branchez le FNB58 ou activez la Démo)"
+        elif not allowed:
+            why = "Cochez « Autoriser l'envoi depuis le PC » (en haut) pour activer"
         elif plan_on:
             why = "Un plan est en cours : arrêtez-le d'abord"
         elif busy:
             why = "Négociation en cours…"
         else:
             why = "Envoie la demande au chargeur branché sur l'entrée"
-        self._ui_set("go_en", self.btn_trig.setEnabled, conn and not busy and not plan_on)
+        self._ui_set("go_en", self.btn_trig.setEnabled, pc and conn and allowed and not busy
+                     and not plan_on)
         self._ui_set("go_tip", self.btn_trig.setToolTip, why)
         self._ui_set("rel_en", self.btn_release.setEnabled, conn)
+        if hasattr(self, "act_release"):
+            self._ui_set("rel_act", self.act_release.setEnabled, pc and conn)
         n_rows = self.plan_table.rowCount()
-        self._ui_set("pl_start", self.btn_plan_start.setEnabled,
-                     conn and n_rows > 0 and (not plan_on or paused))
+        can_start = pc and conn and allowed and n_rows > 0 and (not plan_on or paused)
+        self._ui_set("pl_start", self.btn_plan_start.setEnabled, can_start)
+        self._ui_set("pl_start_tip", self.btn_plan_start.setToolTip,
+                     "Lance les étapes dans l'ordre" if can_start or (plan_on and not paused)
+                     else "Plan vide : ajoutez au moins une étape" if conn and allowed and not n_rows
+                     else why)
         self._ui_set("pl_start_t", self.btn_plan_start.setText, "Reprendre" if paused else "Démarrer")
         self._ui_set("pl_pause", self.btn_plan_pause.setEnabled, self.plan_timer.isActive())
         self._ui_set("pl_stop", self.btn_plan_stop.setEnabled, plan_on)
@@ -2865,8 +3149,6 @@ class Main(QMainWindow):
 
         # ---- VBUS en direct, cible et ecart
         v = self._vbus_now() if conn else None
-        tgt_mv = (self.trig_target[1] if self.trig_target
-                  else self.trig_active[1] if self.trig_active else None)
         self._ui_set("live_v", self.lbl_live_v.setText, "—" if v is None else f"{fmt_num(v, 2)}\u202fV")
         if tgt_mv:
             tgt = tgt_mv / 1000
@@ -2883,7 +3165,8 @@ class Main(QMainWindow):
                              f"color:{T['ok'] if ok else T['warn'] if busy else T['error']};")
         else:
             self._ui_set("live_t", self.lbl_live_tgt.setText, "Cible  —")
-            self._ui_set("live_d", self.lbl_live_delta.setText, "aucun déclenchement actif")
+            self._ui_set("live_d", self.lbl_live_delta.setText,
+                         "aucun déclenchement actif" if pc else "aucune tension négociée")
             self._ui_set("live_dc", self.lbl_live_delta.setStyleSheet, f"color:{T['text_2']};")
         if self._trig_page.isVisible():
             rate = self.acq.rate if self.acq else 100.0
@@ -2895,7 +3178,7 @@ class Main(QMainWindow):
                 lo, hi = float(vv.min()), float(vv.max())
                 if tgt_mv:
                     lo, hi = min(lo, tgt_mv / 1000), max(hi, tgt_mv / 1000)
-                pad = max(0.25, 0.08 * (hi - lo))
+                pad = max(0.25, 0.15 * (hi - lo))     # place pour les graduations extremes
                 self.trig_spark.setYRange(lo - pad, hi + pad, padding=0)
                 self.trig_spark.setXRange(-20, 0, padding=0)
             else:
@@ -3074,6 +3357,10 @@ class Main(QMainWindow):
         rows = self._plan_rows()
         if not rows:
             return
+        ok, why = self._pc_send_allowed()
+        if not ok:
+            self.flash(f"Plan non démarré : {why}")
+            return
         top = max(mv for _, mv, _ in rows)
         if not self._confirm_voltage(top):
             return
@@ -3093,7 +3380,7 @@ class Main(QMainWindow):
         p, mv, d = rows[self.plan_idx]
         self._plan_mark(self.plan_idx)
         if not self.do_trigger(p, mv, confirm=False):
-            self.plan_stop("Plan interrompu (appareil déconnecté)")
+            self.plan_stop(f"Plan interrompu : {self._pc_send_allowed()[1] or 'déclenchement refusé'}")
             return
         self.lbl_plan.setText(f"Étape {self.plan_idx + 1}/{len(rows)} : "
                               f"{TRIGGER_PROTOCOLS[p][0]} {fmt_num(mv / 1000, 2)} V pendant {fmt_dur(d)}")
@@ -3793,7 +4080,9 @@ température, environ 100 mesures par seconde, reconnexion automatique.</li>
 <li>Statistiques min / max / moyenne, compteurs mAh et Wh, session de charge avec fin auto.</li>
 <li>Alarmes tension / courant / puissance / température (mesure en rouge, barre d'état, son, Journal).</li>
 <li>Enregistrement CSV en continu, export CSV, capture PNG, format Excel FR.</li>
-<li>Déclenchement QC 2.0, QC 3.0, Huawei FCP / SCP, Samsung AFC, avec plan d'étapes.</li>
+<li>Déclenchement USB-PD choisi dans le menu du FNB58 : niveau détecté et confirmé ici (PD fixe
+5 à 48 V, PPS / AVS). Depuis le PC, à titre expérimental : QC 2.0, QC 3.0, Huawei FCP / SCP,
+Samsung AFC, avec plan d'étapes.</li>
 <li>Import de l'enregistrement hors-ligne de l'appareil.</li>
 <li>Estimation du mode de charge d'après VBUS et D+/D− (indicative).</li>
 </ul>
@@ -3801,8 +4090,16 @@ température, environ 100 mesures par seconde, reconnexion automatique.</li>
 <table>{keys}</table>
 <h4>Limites connues</h4>
 <p>Le <b>déclenchement USB-PD</b> (PD, PPS) et la <b>lecture des messages PD</b> ne sont pas
-accessibles par la liaison USB de cet appareil : ils se font seulement depuis le menu du FNB58,
-sur son écran. Le « protocole détecté » affiché ici est une estimation, pas une lecture du protocole.</p>
+accessibles par la liaison USB de cet appareil : choisissez la tension dans le menu PD du FNB58,
+sur son écran ; l'onglet Déclenchement (mode USB-PD) détecte et confirme alors le niveau d'après VBUS.
+Un chargeur USB-C ne fournit aucune tension tant que rien ne la demande.</p>
+<p>Le <b>déclenchement depuis le PC</b> (QC / FCP / SCP / AFC) est <b>expérimental</b> : il
+nécessite un chargeur compatible (souvent un port USB-A) et peut figer le FNB58 (constaté en
+firmware V1.15 et V1.18), notamment si le chargeur ne prend pas en charge le protocole demandé.
+Vérifiez d'abord avec l'analyse de protocoles du FNB58. Pour relancer un appareil figé, coupez
+toute son alimentation 10 s. L'envoi doit être autorisé à chaque session.</p>
+<p>Le « protocole détecté » affiché dans le panneau Mesures est une estimation d'après VBUS et
+D+/D−, pas une lecture du protocole.</p>
 <h4>Pour commencer</h4>
 <p>Reliez le port USB marqué <b>PC</b> du testeur à l'ordinateur (câble de données). Sans appareil,
 le mode <b>Démo</b> (menu Appareil) génère des mesures simulées.</p>
@@ -4211,7 +4508,8 @@ le mode <b>Démo</b> (menu Appareil) génère des mesures simulées.</p>
         w = {"thr": self.sp_thr, "stop_s": self.sp_stop_s, "only_load": self.chk_count_only_load,
              "autostop": self.chk_autostop, "stop_rec": self.chk_stop_rec, "beep": self.chk_beep,
              "rec_rate": self.cb_rec_rate, "excel_fr": self.chk_excel_fr, "smooth": self.cb_smooth,
-             "window": self.cb_window, "auto_y": self.act_auto_y, "panel": self.act_panel}
+             "window": self.cb_window, "auto_y": self.act_auto_y, "panel": self.act_panel,
+             "trig_mode": self.cb_trig_mode}     # chk_trig_pc : jamais memorise (a reconfirmer)
         for k, (chk, sp) in self.alarms.items():
             w[f"al_{k}_on"] = chk
             w[f"al_{k}_val"] = sp

@@ -24,6 +24,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QMessageBox, QAbstractScrollArea, QDoubleSpinBox  # noqa: E402
 
 QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Ok)   # jamais de boite bloquante
 OUT = os.path.join(ROOT, "design_shots", THEME)
 os.makedirs(OUT, exist_ok=True)
 problems = []
@@ -51,22 +52,112 @@ def check_scroll(tag):
                             f"{sa.objectName()!r}")
 
 
+def expect(cond, msg):
+    if not cond:
+        problems.append(msg)
+
+
+def journal():
+    return "\n".join(t for _, t in w._log_entries)
+
+
 def s0():
     shot("0_sans_appareil")
     check_scroll("sans appareil")
     if not w.btn_try_demo.isVisible():
         problems.append("« Essayer la démo » absent sans appareil")
+    # classification USB-PD (fonction pure)
+    for v, key, label, nom in ((0.0, "none", "Pas de VBUS", None), (0.3, "none", "Pas de VBUS", None),
+                               (5.04, "5v", "5 V (par défaut)", 5000), (9.1, "fixed", "PD fixe 9 V", 9000),
+                               (19.2, "fixed", "PD fixe 20 V", 20000), (20.0, "fixed", "PD fixe 20 V", 20000),
+                               (7.3, "pps", "PPS / AVS ≈ 7,30 V", 7300), (47.0, "fixed", "PD fixe 48 V", 48000)):
+        got = fs.pd_level(v)
+        expect(got == (key, label, nom), f"pd_level({v}) = {got}, attendu {(key, label, nom)}")
+    # mode par defaut : USB-PD, case PC cachee, plan desactive, rien d'envoyable
+    expect(w.cb_trig_mode.currentIndex() == 0, "mode par défaut ≠ USB-PD")
+    expect(w.trig_stack.currentIndex() == 0, "page USB-PD non affichée par défaut")
+    expect(w.trig_single_box.title() == "USB-PD — menu du FNB58", "titre du groupe USB-PD")
+    expect(not w.plan_box.isEnabled(), "plan actif en mode USB-PD")
+    expect(not w.do_trigger(0, 9000, confirm=False), "do_trigger accepté sans appareil / en mode PD")
     w._hint_demo()
 
 
-def s1():
+def s0b():
+    """Mode USB-PD avec la demo : detection 0 / 5 / 9 / 20 / 7,3 V sur le panneau en direct."""
     w.tabs.setCurrentIndex(2)
+    real = w._vbus_now
+    out = {}
+    for v in (None, 0.0, 5.02, 9.05, 20.01, 7.31):
+        w._vbus_now = (lambda x=v: x)
+        w._trig_tick()
+        out[v] = (w.lbl_pd_level.text(), w.lbl_trig_badge.text(), w.lbl_live_tgt.text(), w.lbl_pd_note.text())
+    w._vbus_now = real
+    del w._vbus_now                     # retour a la methode de la classe
+    expect(out[None][0] == "—", f"PD sans mesure : {out[None]}")
+    expect(out[0.0][0] == "Pas de VBUS" and out[0.0][1] == "Pas de VBUS"
+           and "aucune tension tant que rien ne la demande" in out[0.0][3], f"PD 0 V : {out[0.0]}")
+    expect(out[5.02][0] == "5 V (par défaut)" and out[5.02][1] == "5 V"
+           and out[5.02][2] == "Cible  5,00 V", f"PD 5 V : {out[5.02]}")
+    expect(out[9.05][0] == "PD fixe 9 V" and out[9.05][1] == "PD 9 V", f"PD 9 V : {out[9.05]}")
+    expect(out[20.01][0] == "PD fixe 20 V" and out[20.01][1] == "PD 20 V"
+           and out[20.01][2] == "Cible  20,00 V", f"PD 20 V : {out[20.01]}")
+    expect(out[7.31][0] == "PPS / AVS ≈ 7,31 V" and out[7.31][1] == "PPS 7,3 V", f"PD 7,3 V : {out[7.31]}")
+    print("PD :", {k: v[:2] for k, v in out.items()})
+    # tension reelle de la demo : 20 V (simulation d'un menu PD regle a 20 V)
+    w.acq.send_trigger(0, 20000)
+
+
+def s0c():
+    expect(w.lbl_pd_level.text() == "PD fixe 20 V", f"demo 20 V : {w.lbl_pd_level.text()!r}")
+    expect(w.lbl_trig_badge.text() == "PD 20 V", f"pastille : {w.lbl_trig_badge.text()!r}")
+    expect("USB-PD : 20 V détecté" in journal(), "journal : « USB-PD : 20 V détecté » absent (anti-rebond)")
+    expect("20 V" in w.lbl_trig_sb.text(), f"barre d'état PD : {w.lbl_trig_sb.text()!r}")
+    shot("2a_declenchement_pd")
+    check_scroll("declenchement PD")
+    w.btn_trig_info.setChecked(True)
+    shot("2b_declenchement_pd_details")
+    check_scroll("declenchement PD details")
+    w.btn_trig_info.setChecked(False)
+    w.acq.send_release()
+
+
+def s1():
+    # mode PC : boutons bloques tant que l'envoi n'est pas autorise
+    calls = []
+    orig = w.acq.send_trigger
+    w.acq.send_trigger = lambda *a: calls.append(a)
+    w.cb_trig_mode.setCurrentIndex(1)
+    app.processEvents()
+    w._trig_tick()
+    expect(w.trig_stack.currentIndex() == 1 and w.chk_trig_pc.isVisible() and w.plan_box.isEnabled(),
+           "mode PC : page / case / plan")
+    expect(w.trig_single_box.title() == "Déclenchement depuis le PC", "titre du groupe PC")
+    expect(not w.btn_trig.isEnabled(), "Déclencher actif sans la case")
+    expect("Cochez" in w.btn_trig.toolTip(), f"infobulle Déclencher : {w.btn_trig.toolTip()!r}")
     w.cb_trig_proto.setCurrentIndex(0)
     w.set_trig_mv(9000)
-    w.on_trigger_clicked()
     w.plan_add()
     w.set_trig_mv(12000)
     w.plan_add()
+    w._trig_tick()
+    expect(not w.btn_plan_start.isEnabled(), "Démarrer (plan) actif sans la case")
+    expect(not w.do_trigger(0, 9000, confirm=False), "do_trigger accepté sans la case")
+    w.plan_start()
+    expect(not w._plan_active(), "plan démarré sans la case")
+    expect(not calls, f"commande envoyée sans la case : {calls}")
+    # refus de l'avertissement : la case reste decochee
+    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)
+    w.chk_trig_pc.setChecked(True)
+    expect(not w.chk_trig_pc.isChecked(), "case cochée malgré le refus")
+    expect("laissé désactivé (avertissement non accepté)" in journal(), "refus non journalisé")
+    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+    w.chk_trig_pc.setChecked(True)
+    expect(w.chk_trig_pc.isChecked(), "case non cochée après acceptation")
+    expect("autorisé pour cette session" in journal(), "acceptation non journalisée")
+    w._trig_tick()
+    expect(w.btn_trig.isEnabled() and w.btn_plan_start.isEnabled(), "boutons inactifs après acceptation")
+    w.acq.send_trigger = orig
+    w.on_trigger_clicked()
 
 
 def s2():
@@ -75,6 +166,26 @@ def s2():
     check_scroll("declenchement")
     if w.plan_table.viewport().height() < 2 * 24:
         problems.append(f"plan : moins de 2 lignes visibles ({w.plan_table.viewport().height()} px)")
+    w.btn_trig_info.setChecked(True)
+    app.processEvents()
+    check_scroll("declenchement details")
+    if w.plan_table.viewport().height() < 2 * 24:
+        problems.append(f"plan (détails ouverts) : moins de 2 lignes ({w.plan_table.viewport().height()} px)")
+    shot("2c_declenchement_pc_details")
+    w.btn_trig_info.setChecked(False)
+    w.on_release_clicked()
+    expect(w.lbl_trig.text() == "Relâché", f"libellé relâché : {w.lbl_trig.text()!r}")
+
+
+def s2b():
+    expect(w.lbl_trig.text().startswith("Relâché — VBUS mesuré ") and "5 V" not in w.btn_release.text(),
+           f"libellé 1,5 s après relâchement : {w.lbl_trig.text()!r}")
+    print("relachement :", w.lbl_trig.text())
+    expect("retour" not in w.act_release.text(), "menu Relâcher : texte périmé")
+    # decocher la case : boutons a nouveau bloques
+    w.chk_trig_pc.setChecked(False)
+    w._trig_tick()
+    expect(not w.btn_trig.isEnabled(), "Déclencher actif après décochage")
     w.tabs.setCurrentIndex(3)
     w.on_import_clicked()
 
@@ -148,6 +259,7 @@ def s5():
     app.quit()
 
 
-for t, fn in ((1500, s0), (4000, s1), (8500, s2), (11500, s3), (13500, s4), (15500, s5)):
+for t, fn in ((1500, s0), (3500, s0b), (6000, s0c), (7500, s1), (11500, s2), (13300, s2b),
+              (15500, s3), (17500, s4), (19500, s5)):
     QTimer.singleShot(t, fn)
 app.exec()

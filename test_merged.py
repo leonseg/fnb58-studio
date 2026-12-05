@@ -12,7 +12,7 @@ w=fs.Main(no_usb=True); w.show(); w.showMaximized()
 os.makedirs("merged", exist_ok=True)
 def shot(i): w.tabs.setCurrentIndex(i); app.processEvents(); w.grab().save(f"merged/tab{i}.png")
 def s0(): shot(0); w.grab().save("merged/disconnected.png"); w.act_demo.setChecked(True); w.toggle_demo(True)
-def s1(): w.tabs.setCurrentIndex(2); w.cb_trig_proto.setCurrentIndex(0); w.set_trig_mv(9000); w.on_trigger_clicked()
+def s1(): w.tabs.setCurrentIndex(2); w.cb_trig_mode.setCurrentIndex(1); w.chk_trig_pc.setChecked(True); w.cb_trig_proto.setCurrentIndex(0); w.set_trig_mv(9000); w.on_trigger_clicked()
 def s2(): print("trig:", w.lbl_trig.text()); shot(2); w.tabs.setCurrentIndex(3); w.on_import_clicked()
 def s3():
     shot(3); shot(1); shot(4); shot(5); shot(0)
