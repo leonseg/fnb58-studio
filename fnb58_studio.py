@@ -846,100 +846,394 @@ class Main(QMainWindow):
         self.update_plots(force=True)
 
     # ---------------------------------------------------------------- declenchement
-    def _build_trigger_tab(self):
-        w = QWidget()
-        v = QVBoxLayout(w)
-        warn = QLabel(
-            "Branchez un chargeur compatible sur l'<b>entrée</b> du FNB58. La tension demandée "
-            "sort sur le port de <b>sortie</b> : débranchez ce qui ne la supporte pas. "
-            "Protocoles pilotables par USB (comme le logiciel officiel) : QC 2.0, QC 3.0, "
-            "Huawei FCP, Huawei SCP, Samsung AFC. Le déclenchement USB-PD n'existe pas dans le "
-            "protocole USB de l'appareil (seulement depuis son menu).")
-        warn.setWordWrap(True)
-        warn.setStyleSheet("color:#FFB74D;")
-        v.addWidget(warn)
+    # etat -> (libelle, couleur du texte, fond de la pastille)
+    TRIG_STATES = {
+        "off": ("Non connecté", "#9aa5b1", "#262c33"),
+        "idle": ("Prêt", "#cfd8dc", "#262c33"),
+        "nego": ("Négociation…", "#14181d", "#FFF176"),
+        "ok": ("Actif", "#14181d", "#81C784"),
+        "fail": ("Échec", "#14181d", "#E57373"),
+        "released": ("Relâché — 5 V", "#14181d", "#4FC3F7"),
+    }
+    TRIG_NOTICE_LONG = (
+        "Branchez un chargeur compatible sur l'<b>entrée</b> du FNB58. La tension demandée "
+        "sort sur le port de <b>sortie</b> : débranchez ce qui ne la supporte pas.<br>"
+        "Protocoles pilotables par USB (comme le logiciel officiel) : QC 2.0, QC 3.0, "
+        "Huawei FCP, Huawei SCP, Samsung AFC. Le déclenchement USB-PD n'existe pas dans le "
+        "protocole USB de l'appareil (seulement depuis son menu).<br>"
+        "La réussite est vérifiée en surveillant VBUS ; 3 essais au maximum.")
+    TRIG_IDLE_TEXT = "Choisissez un protocole et une tension, puis « Déclencher »."
+    TRIG_QSS = """
+#trigNotice { background:#2a2418; border:none; border-left:3px solid #FFB74D; border-radius:4px; }
+#trigNotice QLabel, #trigNotice QToolButton { background:transparent; color:#FFCC80; }
+#trigNotice QToolButton { border:1px solid #6b5a3a; border-radius:4px; padding:1px 8px; }
+#trigNotice QToolButton:checked { background:#4a3c22; }
+QLabel#trigDetails { color:#cfb48a; background:#201c14; border-radius:4px; padding:6px 8px; }
+QPushButton#chip { background:#1e2329; border:1px solid #2f3742; border-radius:10px;
+                   padding:1px 9px; min-height:18px; }
+QPushButton#chip:hover { border-color:#4FC3F7; }
+QPushButton#chip:checked { background:#4FC3F7; color:#14181d; border-color:#4FC3F7; font-weight:600; }
+QPushButton#trigGo { background:#c97a10; color:#14181d; font-weight:700; border:none;
+                     border-radius:6px; padding:6px 14px; }
+QPushButton#trigGo:hover { background:#e08d1c; }
+QPushButton#trigGo:disabled { background:#3a3326; color:#7d7360; }
+QFrame#livePanel { background:#1a1f25; border:1px solid #2a313a; border-radius:8px; }
+QFrame#livePanel QLabel { background:transparent; }
+QLabel#muted { color:#8a96a3; font-size:12px; }
+QPushButton:disabled { color:#5b6672; }
+"""
 
+    class _VoltSpin(QDoubleSpinBox):
+        """Tension en V limitée aux paliers valides du protocole (flèches = palier suivant)."""
+
+        def __init__(self):
+            from PySide6.QtCore import QLocale
+            super().__init__()
+            self.mv_list = [5000]
+            self.setDecimals(2)
+            self.setSuffix(" V")
+            self.setKeyboardTracking(False)
+            self.setAccelerated(True)
+            self.setLocale(QLocale(QLocale.French, QLocale.Canada))
+
+        def set_values(self, mv_list):
+            self.mv_list = list(mv_list)
+            steps = [b - a for a, b in zip(self.mv_list, self.mv_list[1:])]
+            self.blockSignals(True)
+            self.setRange(self.mv_list[0] / 1000, self.mv_list[-1] / 1000)
+            self.setSingleStep(min(steps) / 1000 if steps else 1.0)
+            self.blockSignals(False)
+
+        def nearest(self, volts):
+            mv = volts * 1000
+            return min(self.mv_list, key=lambda x: abs(x - mv))
+
+        def stepBy(self, n):
+            k = self.mv_list.index(self.nearest(self.value()))
+            k = max(0, min(len(self.mv_list) - 1, k + n))
+            self.setValue(self.mv_list[k] / 1000)
+
+    def _build_trigger_tab(self):
+        from PySide6.QtWidgets import QSlider, QStyledItemDelegate, QToolButton
+        w = QWidget()
+        w.setObjectName("trigTab")
+        w.setStyleSheet(self.TRIG_QSS)
+        self._trig_page = w
+        v = QVBoxLayout(w)
+        v.setContentsMargins(8, 8, 8, 6)
+        v.setSpacing(6)
+
+        # ---- avertissement compact (details repliables + infobulle)
+        notice = QFrame()
+        notice.setObjectName("trigNotice")
+        nl = QHBoxLayout(notice)
+        nl.setContentsMargins(8, 3, 6, 3)
+        nl.setSpacing(8)
+        warn = QLabel("⚠  La tension demandée sort sur le port de <b>sortie</b> du FNB58 : "
+                      "débranchez ce qui ne la supporte pas.")
+        warn.setToolTip(self.TRIG_NOTICE_LONG)
+        warn.setWordWrap(True)
+        self.btn_trig_info = QToolButton()
+        self.btn_trig_info.setText("ⓘ Détails")
+        self.btn_trig_info.setCheckable(True)
+        self.btn_trig_info.setToolTip(self.TRIG_NOTICE_LONG)
+        nl.addWidget(warn, 1)
+        nl.addWidget(self.btn_trig_info)
+        v.addWidget(notice)
+        self.lbl_trig_details = QLabel(self.TRIG_NOTICE_LONG)
+        self.lbl_trig_details.setObjectName("trigDetails")
+        self.lbl_trig_details.setWordWrap(True)
+        self.lbl_trig_details.setVisible(False)
+        self.btn_trig_info.toggled.connect(self.lbl_trig_details.setVisible)
+        v.addWidget(self.lbl_trig_details)
+
+        # ---- declenchement unique (a gauche) + etat / VBUS en direct (a droite)
+        top = QHBoxLayout()
+        top.setSpacing(8)
         single = QGroupBox("Déclenchement unique")
         g = QGridLayout(single)
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(6)
         self.cb_trig_proto = QComboBox()
         for name, _ in TRIGGER_PROTOCOLS:
             self.cb_trig_proto.addItem(name)
-        self.cb_trig_volt = QComboBox()
+        self.sp_trig_volt = self._VoltSpin()
+        self.sp_trig_volt.setMinimumWidth(96)
+        self.sp_trig_volt.setToolTip("Flèches / molette : palier valide suivant. "
+                                     "Une valeur tapée est arrondie au palier le plus proche.")
+        self.sl_trig_volt = QSlider(Qt.Horizontal)
+        self.sl_trig_volt.setToolTip("Glisser pour choisir parmi les paliers valides")
+        self.trig_chip_row = QHBoxLayout()
+        self.trig_chip_row.setSpacing(4)
+        self.trig_chips = []
+        self.lbl_trig_range = QLabel("")
+        self.lbl_trig_range.setObjectName("muted")
+        chips = QHBoxLayout()
+        chips.setSpacing(6)
+        chips.addLayout(self.trig_chip_row)
+        chips.addStretch(1)
+        chips.addWidget(self.lbl_trig_range)
+        self._trig_mv = 9000
+        self.sp_trig_volt.valueChanged.connect(
+            lambda x: self.set_trig_mv(self.sp_trig_volt.nearest(x)))
+        self.sl_trig_volt.valueChanged.connect(
+            lambda k: self.set_trig_mv(TRIGGER_PROTOCOLS[self.cb_trig_proto.currentIndex()][1][k]))
         self.cb_trig_proto.currentIndexChanged.connect(self._fill_trig_volts)
-        self._fill_trig_volts(0)
         self.btn_trig = QPushButton("⚡ Déclencher")
+        self.btn_trig.setObjectName("trigGo")
         self.btn_trig.clicked.connect(self.on_trigger_clicked)
         self.btn_release = QPushButton("Relâcher (retour 5 V)")
+        self.btn_release.setToolTip("Toujours disponible : coupe le déclenchement (et le plan en cours)")
         self.btn_release.clicked.connect(self.on_release_clicked)
-        self.lbl_trig = QLabel("—")
-        self.lbl_trig.setWordWrap(True)
-        self.lbl_trig.setStyleSheet("font-size:15px;font-weight:600;")
         g.addWidget(QLabel("Protocole"), 0, 0)
-        g.addWidget(self.cb_trig_proto, 0, 1)
+        g.addWidget(self.cb_trig_proto, 0, 1, 1, 2)
         g.addWidget(QLabel("Tension"), 1, 0)
-        g.addWidget(self.cb_trig_volt, 1, 1)
-        g.addWidget(self.btn_trig, 0, 2)
-        g.addWidget(self.btn_release, 1, 2)
-        g.addWidget(self.lbl_trig, 2, 0, 1, 3)
-        v.addWidget(single)
+        g.addWidget(self.sp_trig_volt, 1, 1)
+        g.addWidget(self.sl_trig_volt, 1, 2)
+        g.addLayout(chips, 2, 1, 1, 2)
+        btns = QHBoxLayout()
+        btns.addWidget(self.btn_trig, 3)
+        btns.addWidget(self.btn_release, 2)
+        g.addLayout(btns, 3, 0, 1, 3)
+        hint = QLabel("VBUS vérifié automatiquement (±5 %) en 4 s, 3 essais max. "
+                      "Confirmation demandée au-delà de 5,5 V.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        g.addWidget(hint, 4, 0, 1, 3, Qt.AlignBottom)
+        g.setColumnStretch(2, 1)
+        g.setRowStretch(4, 1)
+        top.addWidget(single, 5)
 
+        live = QGroupBox("État et VBUS en direct")
+        ll = QVBoxLayout(live)
+        ll.setSpacing(4)
+        panel = QFrame()
+        panel.setObjectName("livePanel")
+        pg_ = QGridLayout(panel)
+        pg_.setContentsMargins(10, 6, 10, 6)
+        pg_.setHorizontalSpacing(12)
+        pg_.setVerticalSpacing(0)
+        self.lbl_trig_badge = QLabel("")
+        self.lbl_trig_badge.setAlignment(Qt.AlignCenter)
+        self.lbl_trig_badge.setMinimumWidth(110)
+        self.lbl_live_v = QLabel("—")
+        self.lbl_live_v.setStyleSheet(f"color:{COLORS['V']};font-size:24px;font-weight:600;"
+                                      "font-family:Consolas,monospace;")
+        self.lbl_live_tgt = QLabel("Cible : —")
+        self.lbl_live_tgt.setStyleSheet("font-family:Consolas,monospace;color:#cfd8dc;")
+        self.lbl_live_delta = QLabel("")
+        self.lbl_live_delta.setStyleSheet("font-family:Consolas,monospace;")
+        cap = QLabel("VBUS mesuré")
+        cap.setObjectName("muted")
+        pg_.addWidget(cap, 0, 0)
+        pg_.addWidget(self.lbl_live_v, 1, 0, 2, 1)
+        pg_.addWidget(self.lbl_trig_badge, 0, 1, 1, 1, Qt.AlignRight)
+        pg_.addWidget(self.lbl_live_tgt, 1, 1, Qt.AlignRight)
+        pg_.addWidget(self.lbl_live_delta, 2, 1, Qt.AlignRight)
+        pg_.setColumnStretch(0, 1)
+        ll.addWidget(panel)
+        self.trig_spark = pg.PlotWidget(background="#14181d")
+        self.trig_spark.setFixedHeight(74)
+        self.trig_spark.setMouseEnabled(False, False)
+        self.trig_spark.setMenuEnabled(False)
+        self.trig_spark.hideButtons()
+        self.trig_spark.hideAxis("bottom")
+        self.trig_spark.getAxis("left").setWidth(30)
+        self.trig_spark.getAxis("left").enableAutoSIPrefix(False)
+        self.trig_spark.showGrid(x=False, y=True, alpha=0.15)
+        self.trig_spark.setToolTip("VBUS, 20 dernières secondes (ligne pointillée = cible)")
+        self.trig_spark_curve = self.trig_spark.plot(pen=pg.mkPen(COLORS["V"], width=1.4))
+        self.trig_spark_tgt = pg.InfiniteLine(angle=0, movable=False,
+                                              pen=pg.mkPen("#FFB74D", width=1, style=Qt.DashLine))
+        self.trig_spark.addItem(self.trig_spark_tgt, ignoreBounds=True)
+        self.trig_spark_tgt.setVisible(False)
+        ll.addWidget(self.trig_spark)
+        self.lbl_trig = QLabel(self.TRIG_IDLE_TEXT)
+        self.lbl_trig.setWordWrap(True)
+        self.lbl_trig.setStyleSheet("font-size:13px;font-weight:600;color:#8a96a3;")
+        self.lbl_trig.setMinimumHeight(2 * self.lbl_trig.fontMetrics().lineSpacing() + 6)
+        self.lbl_trig.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        ll.addWidget(self.lbl_trig)
+        ll.addStretch(1)
+        top.addWidget(live, 6)
+        v.addLayout(top)
+
+        # ---- plan d'etapes
         plan = QGroupBox("Déclenchement intelligent (plan d'étapes)")
         pl = QVBoxLayout(plan)
+        pl.setSpacing(6)
         self.plan_table = QTableWidget(0, 3)
-        self.plan_table.setHorizontalHeaderLabels(["Protocole", "Tension", "Durée (s)"])
+        self.plan_table.setHorizontalHeaderLabels(["Protocole", "Tension", "Durée"])
         self.plan_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.plan_table.verticalHeader().setDefaultSectionSize(24)
         self.plan_table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.plan_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.plan_table.setEditTriggers(QTableWidget.DoubleClicked | QTableWidget.EditKeyPressed)
+        self.plan_table.setToolTip("Double-clic sur une durée : la modifier.\n"
+                                   "Double-clic sur un protocole ou une tension : "
+                                   "le recharger dans « Déclenchement unique ».")
+        self.plan_table.setMinimumHeight(70)
+
+        class _DurDelegate(QStyledItemDelegate):
+            def createEditor(self, parent, option, index):
+                sp = QSpinBox(parent)
+                sp.setRange(1, 86400)
+                sp.setSuffix(" s")
+                sp.setAccelerated(True)
+                return sp
+
+            def setEditorData(self, ed, index):
+                ed.setValue(int(index.data(Qt.EditRole) or 1))
+
+            def setModelData(self, ed, model, index):
+                ed.interpretText()
+                model.setData(index, int(ed.value()), Qt.EditRole)
+
+            def displayText(self, value, locale):
+                try:
+                    s = int(value)
+                except (TypeError, ValueError):
+                    return str(value)
+                return f"{s} s" if s < 60 else f"{s} s  ({fmt_dur(s)})"
+
+        self._plan_dur_delegate = _DurDelegate(self.plan_table)
+        self.plan_table.setItemDelegateForColumn(2, self._plan_dur_delegate)
+        self.plan_table.cellDoubleClicked.connect(self._plan_load_row)
+        self.plan_table.itemChanged.connect(
+            lambda it: it.column() == 2 and self._plan_update_total())
         pl.addWidget(self.plan_table, 1)
+
         row = QHBoxLayout()
+        row.setSpacing(6)
         self.sp_step_dur = QSpinBox()
         self.sp_step_dur.setRange(1, 86400)
         self.sp_step_dur.setValue(10)
         self.sp_step_dur.setSuffix(" s")
-        row.addWidget(QLabel("Durée de l'étape"))
+        self.sp_step_dur.setAccelerated(True)
+        row.addWidget(QLabel("Durée"))
         row.addWidget(self.sp_step_dur)
-        for text, fn in (("Ajouter la sélection", self.plan_add), ("Supprimer", self.plan_del),
-                         ("Monter", lambda: self.plan_move(-1)), ("Descendre", lambda: self.plan_move(1)),
-                         ("Vider", lambda: self.plan_table.setRowCount(0)),
-                         ("Importer…", self.plan_import), ("Exporter…", self.plan_export)):
-            b = QPushButton(text)
-            b.clicked.connect(fn)
-            if text == "Vider":
+        self.plan_edit_btns = []
+        for text, tip, fn in (
+                ("＋ Ajouter", "Ajoute au plan le protocole + la tension choisis, avec cette durée",
+                 self.plan_add),
+                ("Supprimer", "Supprime les étapes sélectionnées", self.plan_del),
+                ("▲", "Monter l'étape", lambda: self.plan_move(-1)),
+                ("▼", "Descendre l'étape", lambda: self.plan_move(1)),
+                ("Vider", "Supprime toutes les étapes", self.plan_clear),
+                (None, None, None),
+                ("Importer…", "Charger un plan JSON", self.plan_import),
+                ("Exporter…", "Enregistrer le plan en JSON", self.plan_export)):
+            if text is None:
                 row.addStretch(1)
-                pl.addLayout(row)
-                row = QHBoxLayout()
+                continue
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            if text in ("▲", "▼"):
+                b.setFixedWidth(34)
             row.addWidget(b)
-        row.addStretch(1)
+            if text != "Exporter…":
+                self.plan_edit_btns.append(b)
+            else:
+                self.btn_plan_export = b
         pl.addLayout(row)
+
         row2 = QHBoxLayout()
-        self.chk_plan_loop = QCheckBox("Boucler")
+        row2.setSpacing(6)
         self.btn_plan_start = QPushButton("▶ Démarrer")
         self.btn_plan_pause = QPushButton("⏸ Pause")
         self.btn_plan_stop = QPushButton("■ Arrêter")
         self.btn_plan_start.clicked.connect(self.plan_start)
         self.btn_plan_pause.clicked.connect(self.plan_pause)
         self.btn_plan_stop.clicked.connect(lambda: self.plan_stop("Plan arrêté"))
+        self.chk_plan_loop = QCheckBox("Boucler")
+        self.prog_plan = QProgressBar()
+        self.prog_plan.setRange(0, 1000)
+        self.prog_plan.setValue(0)
+        self.prog_plan.setTextVisible(True)
+        self.prog_plan.setFormat("")
+        self.prog_plan.setMaximumHeight(20)
+        self.lbl_plan_total = QLabel("")
+        self.lbl_plan_total.setObjectName("muted")
         self.lbl_plan = QLabel("Plan inactif")
         for b in (self.btn_plan_start, self.btn_plan_pause, self.btn_plan_stop):
             row2.addWidget(b)
         row2.addWidget(self.chk_plan_loop)
-        row2.addWidget(self.lbl_plan, 1)
+        row2.addWidget(self.prog_plan, 1)
         pl.addLayout(row2)
+        row3 = QHBoxLayout()
+        row3.addWidget(self.lbl_plan, 1)
+        row3.addWidget(self.lbl_plan_total)
+        pl.addLayout(row3)
         v.addWidget(plan, 1)
 
-        self.trig_target = None       # (nom, mV, tentatives, t_envoi)
+        self.trig_target = None       # [nom, mV, tentatives, t_envoi, proto, confirme]
+        self.trig_active = None       # (nom, mV) apres reussite, jusqu'au relachement
+        self.trig_state = "idle"
+        self._trig_acq = None
+        self._trig_ui_cache = {}
         self.trig_timer = QTimer(self, interval=200, timeout=self._check_trigger)
         self.plan_timer = QTimer(self, singleShot=True, timeout=self._plan_next)
         self.plan_idx = -1
         self.plan_remaining_ms = None
+        self._fill_trig_volts(0)
+        self._plan_update_total()
+        self.trig_ui_timer = QTimer(self, interval=250, timeout=self._trig_tick)
+        self.trig_ui_timer.start()
+        self._trig_tick()
         return w
 
+    # ---- choix de la tension
     def _fill_trig_volts(self, idx):
-        self.cb_trig_volt.clear()
-        for mv in TRIGGER_PROTOCOLS[idx][1]:
-            self.cb_trig_volt.addItem(f"{fmt_num(mv / 1000, 2)} V", mv)
-        if 9000 in TRIGGER_PROTOCOLS[idx][1]:
-            self.cb_trig_volt.setCurrentIndex(TRIGGER_PROTOCOLS[idx][1].index(9000))
+        vals = TRIGGER_PROTOCOLS[idx][1]
+        self.sp_trig_volt.set_values(vals)
+        self.sl_trig_volt.blockSignals(True)
+        self.sl_trig_volt.setRange(0, len(vals) - 1)
+        self.sl_trig_volt.setPageStep(max(1, len(vals) // 10))
+        self.sl_trig_volt.blockSignals(False)
+        # le curseur n'est utile que pour les protocoles a tension continue (QC 3.0, SCP)
+        self.sl_trig_volt.setVisible(len(vals) > 6)
+        while self.trig_chip_row.count():
+            it = self.trig_chip_row.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self.trig_chips = []
+        chip_vals = vals if len(vals) <= 6 else [m for m in (5000, 9000, 12000, 15000, 20000)
+                                                 if m in vals]
+        for mv in chip_vals:
+            b = QPushButton(f"{fmt_num(mv / 1000, 0 if mv % 1000 == 0 else 1)} V")
+            b.setObjectName("chip")
+            b.setCheckable(True)
+            b.setProperty("mv", mv)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, m=mv: self.set_trig_mv(m))
+            self.trig_chip_row.addWidget(b)
+            self.trig_chips.append(b)
+        if len(vals) > 6:
+            step = vals[1] - vals[0]
+            self.lbl_trig_range.setText(f"{fmt_num(vals[0] / 1000, 1)} à {fmt_num(vals[-1] / 1000, 0)} V"
+                                        f" · pas {fmt_num(step / 1000, 2)} V")
+        else:
+            self.lbl_trig_range.setText("paliers fixes")
+        cur = getattr(self, "_trig_mv", 9000)
+        self.set_trig_mv(cur if cur in vals else (9000 if 9000 in vals else vals[0]))
+
+    def set_trig_mv(self, mv):
+        """Selectionne la tension (arrondie au palier valide le plus proche)."""
+        vals = TRIGGER_PROTOCOLS[self.cb_trig_proto.currentIndex()][1]
+        mv = min(vals, key=lambda x: abs(x - int(mv)))
+        self._trig_mv = mv
+        for wdg, val in ((self.sp_trig_volt, mv / 1000), (self.sl_trig_volt, vals.index(mv))):
+            wdg.blockSignals(True)
+            wdg.setValue(val)
+            wdg.blockSignals(False)
+        for b in self.trig_chips:
+            b.setChecked(b.property("mv") == mv)
+        self.btn_trig.setText(f"⚡ Déclencher {fmt_num(mv / 1000, 2)} V")
+        return mv
+
+    def current_trig_mv(self):
+        self.sp_trig_volt.interpretText()       # valeur tapee mais pas encore validee
+        return self.set_trig_mv(self.sp_trig_volt.nearest(self.sp_trig_volt.value()))
 
     def _confirm_voltage(self, mv):
         if mv <= 5500:
@@ -954,29 +1248,38 @@ class Main(QMainWindow):
         if not self.connected or not self.acq:
             QMessageBox.warning(self, "Déclenchement", "Aucun appareil connecté.")
             return False
+        vals = TRIGGER_PROTOCOLS[proto][1]
+        mv = min(vals, key=lambda x: abs(x - int(mv)))       # jamais hors des paliers valides
+        assert mv in vals
         if confirm and not self._confirm_voltage(mv):
             return False
         name = TRIGGER_PROTOCOLS[proto][0]
         self.acq.send_trigger(proto, mv)
         self.trig_target = [name, mv, 0, time.monotonic(), proto, False]
+        self.trig_active = None
         self.trig_timer.start()
-        self.lbl_trig.setStyleSheet("font-size:15px;font-weight:600;color:#FFF176;")
-        self.lbl_trig.setText(f"Négociation {name} {fmt_num(mv / 1000, 2)} V…")
+        self._set_trig_state("nego", f"Négociation {name} {fmt_num(mv / 1000, 2)} V…", "#FFF176")
         self.logmsg(f"Déclenchement : {name} {fmt_num(mv / 1000, 2)} V")
         return True
 
     def on_trigger_clicked(self):
         proto = self.cb_trig_proto.currentIndex()
-        self.do_trigger(proto, self.cb_trig_volt.currentData())
+        self.do_trigger(proto, self.current_trig_mv())
 
-    def on_release_clicked(self):
+    def _do_release(self):
         if self.acq:
             self.acq.send_release()
         self.trig_timer.stop()
         self.trig_target = None
-        self.lbl_trig.setStyleSheet("font-size:15px;font-weight:600;")
-        self.lbl_trig.setText("Relâché — retour à 5 V")
+        self.trig_active = None
+        self._set_trig_state("released", "Relâché — retour à 5 V", "#4FC3F7")
         self.logmsg("Déclenchement relâché")
+
+    def on_release_clicked(self):
+        if self._plan_active():
+            self.plan_stop("Plan arrêté (relâché)")     # plan_stop relache lui-meme
+        else:
+            self._do_release()
 
     def _vbus_now(self):
         if not self.recent:
@@ -1015,46 +1318,241 @@ class Main(QMainWindow):
             self.trig_target = [name, mv, tries + 1, time.monotonic(), proto, False]
             self.acq.send_trigger(proto, mv)
             self.logmsg(f"Échec ({why}) — nouvel essai {tries + 2}/3")
+            self._set_trig_state("nego", f"Négociation {name} {fmt_num(mv / 1000, 2)} V… "
+                                         f"(essai {tries + 2}/3 : {why})", "#FFF176")
             return
         self._trigger_finished(False, f"Échec : {name} {fmt_num(mv / 1000, 2)} V ({why}). "
                                       f"Le chargeur supporte-t-il ce protocole ?")
 
     def _trigger_finished(self, ok, text):
+        tgt = self.trig_target
         self.trig_timer.stop()
         self.trig_target = None
-        color = "#81C784" if ok else "#E57373"
-        self.lbl_trig.setStyleSheet(f"font-size:15px;font-weight:600;color:{color};")
-        self.lbl_trig.setText(text)
+        self.trig_active = (tgt[0], tgt[1]) if ok and tgt else None
+        self._set_trig_state("ok" if ok else "fail", text, "#81C784" if ok else "#E57373")
         self.logmsg(text)
 
+    def _set_trig_state(self, state, detail=None, color=None):
+        self.trig_state = state
+        if detail is not None:
+            self.lbl_trig.setText(detail)
+            self.lbl_trig.setStyleSheet(f"font-size:13px;font-weight:600;color:{color or '#cfd8dc'};")
+        if hasattr(self, "trig_ui_timer"):
+            self._trig_tick()
+
+    def _ui_set(self, key, fn, val):
+        """Applique fn(val) seulement si la valeur a change (evite les re-mises en page)."""
+        if self._trig_ui_cache.get(key, object()) != val:
+            self._trig_ui_cache[key] = val
+            fn(val)
+
+    def _trig_tick(self):
+        """Rafraichit l'etat visible (pastille, VBUS en direct, boutons, progression du plan)."""
+        if self.acq is not self._trig_acq:             # changement demo <-> appareil
+            self._trig_acq = self.acq
+            if self.trig_target is None and self.trig_state in ("ok", "released", "fail"):
+                self.trig_active = None
+                self._set_trig_state("idle", self.TRIG_IDLE_TEXT, "#8a96a3")
+                return
+        conn = bool(self.connected and self.acq)
+        if not conn and self.trig_state == "ok":
+            self.trig_active = None
+            self.trig_state = "idle"
+        state = self.trig_state if conn else "off"
+        text, fg, bg = self.TRIG_STATES[state]
+        if state == "nego" and self.trig_target:
+            text = f"Négociation… {self.trig_target[2] + 1}/3"
+        self._ui_set("badge", self.lbl_trig_badge.setText, text)
+        self._ui_set("badge_css", self.lbl_trig_badge.setStyleSheet,
+                     f"background:{bg};color:{fg};border-radius:9px;padding:1px 12px;font-weight:700;")
+
+        # ---- boutons
+        plan_on = self._plan_active()
+        paused = self.plan_remaining_ms is not None
+        busy = self.trig_target is not None
+        if not conn:
+            why = "Aucun appareil connecté (branchez le FNB58 ou activez la Démo)"
+        elif plan_on:
+            why = "Un plan est en cours : arrêtez-le d'abord"
+        elif busy:
+            why = "Négociation en cours…"
+        else:
+            why = "Envoie la demande au chargeur branché sur l'entrée"
+        self._ui_set("go_en", self.btn_trig.setEnabled, conn and not busy and not plan_on)
+        self._ui_set("go_tip", self.btn_trig.setToolTip, why)
+        self._ui_set("rel_en", self.btn_release.setEnabled, conn)
+        n_rows = self.plan_table.rowCount()
+        self._ui_set("pl_start", self.btn_plan_start.setEnabled,
+                     conn and n_rows > 0 and (not plan_on or paused))
+        self._ui_set("pl_start_t", self.btn_plan_start.setText, "▶ Reprendre" if paused else "▶ Démarrer")
+        self._ui_set("pl_pause", self.btn_plan_pause.setEnabled, self.plan_timer.isActive())
+        self._ui_set("pl_stop", self.btn_plan_stop.setEnabled, plan_on)
+        self._ui_set("pl_exp", self.btn_plan_export.setEnabled, n_rows > 0)
+        for k, b in enumerate(self.plan_edit_btns):
+            self._ui_set(f"pl_ed{k}", b.setEnabled, not plan_on)
+        self._ui_set("pl_trig", self.plan_table.setEditTriggers,
+                     QTableWidget.NoEditTriggers if plan_on
+                     else QTableWidget.DoubleClicked | QTableWidget.EditKeyPressed)
+
+        # ---- VBUS en direct, cible et ecart
+        v = self._vbus_now() if conn else None
+        tgt_mv = (self.trig_target[1] if self.trig_target
+                  else self.trig_active[1] if self.trig_active else None)
+        self._ui_set("live_v", self.lbl_live_v.setText, "—" if v is None else f"{fmt_num(v, 2)} V")
+        if tgt_mv:
+            tgt = tgt_mv / 1000
+            self._ui_set("live_t", self.lbl_live_tgt.setText, f"Cible  {fmt_num(tgt, 2)} V")
+            if v is None:
+                self._ui_set("live_d", self.lbl_live_delta.setText, "")
+            else:
+                d = v - tgt
+                ok = abs(d) <= max(0.3, 0.05 * tgt)
+                sign = "±" if abs(d) < 0.005 else "+" if d > 0 else "−"
+                self._ui_set("live_d", self.lbl_live_delta.setText,
+                             ("✓ " if ok else "✗ ") + f"Écart {sign}{fmt_num(abs(d), 2)} V")
+                self._ui_set("live_dc", self.lbl_live_delta.setStyleSheet,
+                             "font-family:Consolas,monospace;color:"
+                             + ("#81C784" if ok else "#FFB74D" if busy else "#E57373") + ";")
+        else:
+            self._ui_set("live_t", self.lbl_live_tgt.setText, "Cible  —")
+            self._ui_set("live_d", self.lbl_live_delta.setText, "aucun déclenchement actif")
+            self._ui_set("live_dc", self.lbl_live_delta.setStyleSheet,
+                         "font-family:Consolas,monospace;color:#6b7785;")
+        if self._trig_page.isVisible():
+            rate = self.acq.rate if self.acq else 100.0
+            data = self.raw.last(int(20 * rate)) if conn else self.raw.last(0)
+            if len(data) > 1:
+                step = max(1, len(data) // 400)
+                t, vv = data[::step, C_T], data[::step, C_V]
+                self.trig_spark_curve.setData(t - t[-1], vv)
+                lo, hi = float(vv.min()), float(vv.max())
+                if tgt_mv:
+                    lo, hi = min(lo, tgt_mv / 1000), max(hi, tgt_mv / 1000)
+                pad = max(0.25, 0.08 * (hi - lo))
+                self.trig_spark.setYRange(lo - pad, hi + pad, padding=0)
+                self.trig_spark.setXRange(-20, 0, padding=0)
+            else:
+                self.trig_spark_curve.setData([], [])
+            self.trig_spark_tgt.setVisible(bool(tgt_mv))
+            if tgt_mv:
+                self.trig_spark_tgt.setPos(tgt_mv / 1000)
+
+        # ---- progression du plan
+        if plan_on and self.plan_idx >= 0:
+            rows = self._plan_rows()
+            if self.plan_idx < len(rows):
+                rem_ms = (self.plan_timer.remainingTime() if self.plan_timer.isActive()
+                          else (self.plan_remaining_ms or 0))
+                rem = max(0.0, rem_ms / 1000)
+                total = sum(d for _, _, d in rows) or 1
+                done = sum(d for _, _, d in rows[:self.plan_idx]) + rows[self.plan_idx][2] - rem
+                left = rem + sum(d for _, _, d in rows[self.plan_idx + 1:])
+                self.prog_plan.setValue(int(1000 * min(1.0, done / total)))
+                self.prog_plan.setFormat(f"Étape {self.plan_idx + 1}/{len(rows)} · reste {fmt_dur(rem)}"
+                                         f" · plan {fmt_dur(left)}" + (" · en pause" if paused else ""))
+        elif self.prog_plan.format():
+            self.prog_plan.setValue(0)
+            self.prog_plan.setFormat("")
+
     # ---- plan
+    def _plan_active(self):
+        return self.plan_timer.isActive() or self.plan_remaining_ms is not None or self.plan_idx >= 0
+
+    def _plan_update_total(self):
+        rows = self._plan_rows()
+        if not rows:
+            self.lbl_plan_total.setText("Plan vide : choisissez protocole + tension, puis « ＋ Ajouter »")
+            return
+        top = max(mv for _, mv, _ in rows)
+        n = len(rows)
+        self.lbl_plan_total.setText(f"{n} étape{'s' if n > 1 else ''} · durée totale "
+                                    f"{fmt_dur(sum(d for _, _, d in rows))} · max {fmt_num(top / 1000, 2)} V")
+
+    def _plan_mark(self, idx):
+        """Met en evidence l'etape en cours (idx < 0 : aucune)."""
+        t = self.plan_table
+        t.blockSignals(True)
+        try:
+            for r in range(t.rowCount()):
+                cur = r == idx
+                t.setVerticalHeaderItem(r, QTableWidgetItem("▶" if cur else str(r + 1)))
+                for c in range(3):
+                    it = t.item(r, c)
+                    if it is None:
+                        continue
+                    it.setData(Qt.BackgroundRole, QColor("#1f3a2a") if cur else None)
+                    it.setData(Qt.ForegroundRole, QColor("#81C784") if cur
+                               else QColor("#6b7785") if 0 <= idx and r < idx else None)
+                    f = it.font()
+                    f.setBold(cur)
+                    it.setFont(f)
+        finally:
+            t.blockSignals(False)
+        t.viewport().update()
+        if 0 <= idx < t.rowCount():
+            t.clearSelection()
+            t.scrollToItem(t.item(idx, 0))
+
+    def _plan_load_row(self, r, c):
+        if c >= 2 or self._plan_active():
+            return
+        p, mv, _ = self._plan_rows()[r]
+        self.cb_trig_proto.setCurrentIndex(p)
+        self.set_trig_mv(mv)
+
     def plan_add(self):
         proto = self.cb_trig_proto.currentIndex()
-        mv = self.cb_trig_volt.currentData()
+        mv = self.current_trig_mv()
+        self.sp_step_dur.interpretText()
         self._plan_add_row(proto, mv, self.sp_step_dur.value())
+        self.plan_table.scrollToBottom()
 
     def _plan_add_row(self, proto, mv, dur):
-        r = self.plan_table.rowCount()
-        self.plan_table.insertRow(r)
+        t = self.plan_table
+        t.blockSignals(True)
+        r = t.rowCount()
+        t.insertRow(r)
         it = QTableWidgetItem(TRIGGER_PROTOCOLS[proto][0])
         it.setData(Qt.UserRole, proto)
-        self.plan_table.setItem(r, 0, it)
+        it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+        t.setItem(r, 0, it)
         it = QTableWidgetItem(f"{fmt_num(mv / 1000, 2)} V")
         it.setData(Qt.UserRole, mv)
-        self.plan_table.setItem(r, 1, it)
-        self.plan_table.setItem(r, 2, QTableWidgetItem(str(dur)))
+        it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+        t.setItem(r, 1, it)
+        it = QTableWidgetItem()
+        it.setData(Qt.EditRole, int(dur))
+        it.setToolTip("Double-clic pour modifier la durée")
+        t.setItem(r, 2, it)
+        t.blockSignals(False)
+        self._plan_update_total()
 
     def _plan_rows(self):
         out = []
         for r in range(self.plan_table.rowCount()):
             out.append((self.plan_table.item(r, 0).data(Qt.UserRole),
                         self.plan_table.item(r, 1).data(Qt.UserRole),
-                        int(self.plan_table.item(r, 2).text())))
+                        max(1, int(self.plan_table.item(r, 2).data(Qt.EditRole) or 1))))
         return out
 
     def plan_del(self):
-        for r in sorted({i.row() for i in self.plan_table.selectedIndexes()}, reverse=True):
+        rows = sorted({i.row() for i in self.plan_table.selectedIndexes()}, reverse=True)
+        if not rows and self.plan_table.currentRow() >= 0:
+            rows = [self.plan_table.currentRow()]
+        for r in rows:
             self.plan_table.removeRow(r)
+        self._plan_mark(-1)
+        self._plan_update_total()
+
+    def plan_clear(self):
+        if not self.plan_table.rowCount():
+            return
+        if QMessageBox.question(self, "Vider le plan",
+                                f"Supprimer les {self.plan_table.rowCount()} étapes du plan ?") \
+                != QMessageBox.Yes:
+            return
+        self.plan_table.setRowCount(0)
+        self._plan_update_total()
 
     def plan_move(self, d):
         r = self.plan_table.currentRow()
@@ -1083,13 +1581,18 @@ class Main(QMainWindow):
             return
         try:
             names = [n for n, _ in TRIGGER_PROTOCOLS]
-            steps = json.load(open(path, encoding="utf-8"))
-            self.plan_table.setRowCount(0)
+            with open(path, encoding="utf-8") as fh:
+                steps = json.load(fh)
+            parsed = []
             for s in steps:
                 p = names.index(s["protocole"])
                 if int(s["mV"]) not in TRIGGER_PROTOCOLS[p][1]:
                     raise ValueError(f"tension {s['mV']} mV invalide pour {s['protocole']}")
-                self._plan_add_row(p, int(s["mV"]), int(s["duree_s"]))
+                parsed.append((p, int(s["mV"]), max(1, int(s["duree_s"]))))
+            self.plan_table.setRowCount(0)
+            for row in parsed:
+                self._plan_add_row(*row)
+            self._plan_update_total()
             self.logmsg(f"Plan importé : {len(steps)} étapes")
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Importer", f"Plan invalide : {e}")
@@ -1100,6 +1603,7 @@ class Main(QMainWindow):
             self.plan_remaining_ms = None
             self.lbl_plan.setText(f"Étape {self.plan_idx + 1} (reprise)")
             self.logmsg("Plan repris")
+            self._trig_tick()
             return
         rows = self._plan_rows()
         if not rows:
@@ -1121,20 +1625,23 @@ class Main(QMainWindow):
                 self.plan_stop("Plan terminé")
                 return
         p, mv, d = rows[self.plan_idx]
-        self.plan_table.selectRow(self.plan_idx)
+        self._plan_mark(self.plan_idx)
         if not self.do_trigger(p, mv, confirm=False):
             self.plan_stop("Plan interrompu (appareil déconnecté)")
             return
         self.lbl_plan.setText(f"Étape {self.plan_idx + 1}/{len(rows)} : "
-                              f"{TRIGGER_PROTOCOLS[p][0]} {fmt_num(mv / 1000, 2)} V pendant {d} s")
+                              f"{TRIGGER_PROTOCOLS[p][0]} {fmt_num(mv / 1000, 2)} V pendant {fmt_dur(d)}")
         self.plan_timer.start(d * 1000)
+        self._trig_tick()
 
     def plan_pause(self):
         if self.plan_timer.isActive():
             self.plan_remaining_ms = max(1, self.plan_timer.remainingTime())
             self.plan_timer.stop()
-            self.lbl_plan.setText(f"En pause à l'étape {self.plan_idx + 1}")
+            self.lbl_plan.setText(f"En pause à l'étape {self.plan_idx + 1} "
+                                  f"(la tension reste appliquée)")
             self.logmsg("Plan en pause")
+            self._trig_tick()
 
     def plan_stop(self, text):
         was = self.plan_timer.isActive() or self.plan_remaining_ms is not None or self.plan_idx >= 0
@@ -1142,43 +1649,149 @@ class Main(QMainWindow):
         self.plan_remaining_ms = None
         self.plan_idx = -1
         self.lbl_plan.setText(text)
+        self._plan_mark(-1)
         if was:
-            self.on_release_clicked()
+            self._do_release()
             self.logmsg(text)
+        self._trig_tick()
 
     # ---------------------------------------------------------------- hors-ligne
+    OFF_QSS = """
+QFrame#offEmpty { background:#1a1f25; border:1px dashed #2f3742; border-radius:10px; }
+QFrame#offEmpty QLabel { background:transparent; }
+QLabel#offTitle { font-size:16px; font-weight:600; color:#dfe6ec; }
+QLabel#muted { color:#8a96a3; font-size:12px; }
+QFrame#offTile { background:#1e2329; border-radius:8px; }
+QFrame#offTile QLabel { background:transparent; }
+QPushButton#offImport { background:#1f6f99; color:#ffffff; font-weight:600; border:none;
+                        border-radius:6px; padding:6px 14px; }
+QPushButton#offImport:hover { background:#2683b4; }
+QPushButton#offImport:disabled { background:#253039; color:#6b7785; }
+QPushButton:disabled { color:#5b6672; }
+"""
+    OFF_TILES = [("dur", "Durée", "#cfd8dc"), ("vmin", "Tension min", COLORS["V"]),
+                 ("vmax", "Tension max", COLORS["V"]), ("imax", "Courant max", COLORS["I"]),
+                 ("pmax", "Puissance max", COLORS["P"]), ("mah", "Capacité", COLORS["I"]),
+                 ("wh", "Énergie", COLORS["P"])]
+
     def _build_offline_tab(self):
+        from PySide6.QtWidgets import QStackedWidget
         w = QWidget()
+        w.setObjectName("offTab")
+        w.setStyleSheet(self.OFF_QSS)
+        self._off_page = w
         v = QVBoxLayout(w)
-        expl = QLabel("Récupère la courbe enregistrée <b>hors-ligne</b> dans la mémoire du FNB58 "
-                      "(enregistrement lancé depuis l'écran de l'appareil, sans PC). "
-                      "L'appareil stocke la tension et le courant.")
-        expl.setWordWrap(True)
-        v.addWidget(expl)
+        v.setContentsMargins(8, 8, 8, 6)
+        v.setSpacing(6)
+
         row = QHBoxLayout()
+        row.setSpacing(8)
         self.btn_import = QPushButton("⇩ Importer depuis l'appareil")
+        self.btn_import.setObjectName("offImport")
         self.btn_import.clicked.connect(self.on_import_clicked)
         self.prog_import = QProgressBar()
         self.prog_import.setRange(0, 100)
         self.prog_import.setValue(0)
-        self.btn_off_csv = QPushButton("Exporter CSV")
-        self.btn_off_csv.clicked.connect(self.export_offline_csv)
-        self.btn_off_csv.setEnabled(False)
-        row.addWidget(self.btn_import)
-        row.addWidget(self.prog_import, 1)
-        row.addWidget(self.btn_off_csv)
-        v.addLayout(row)
+        self.prog_import.setMaximumHeight(20)
+        self.prog_import.setVisible(False)
         self.lbl_off = QLabel("Aucun enregistrement importé.")
         self.lbl_off.setWordWrap(True)
-        self.lbl_off.setStyleSheet("font-family:Consolas,monospace;")
-        v.addWidget(self.lbl_off)
+        self.btn_off_csv = QPushButton("Exporter CSV…")
+        self.btn_off_csv.clicked.connect(self.export_offline_csv)
+        self.btn_off_csv.setEnabled(False)
+        self.btn_off_csv.setToolTip("Importez d'abord un enregistrement")
+        row.addWidget(self.btn_import)
+        row.addWidget(self.prog_import, 2)
+        row.addWidget(self.lbl_off, 3)
+        row.addWidget(self.btn_off_csv)
+        v.addLayout(row)
+
+        self.off_stack = QStackedWidget()
+        v.addWidget(self.off_stack, 1)
+
+        # ---- page 0 : etat vide (mode d'emploi)
+        empty = QWidget()
+        el = QVBoxLayout(empty)
+        el.setContentsMargins(0, 0, 0, 0)
+        card = QFrame()
+        card.setObjectName("offEmpty")
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(24, 18, 24, 18)
+        cl.setSpacing(8)
+        self.lbl_off_empty_title = QLabel("Aucun enregistrement importé")
+        self.lbl_off_empty_title.setObjectName("offTitle")
+        cl.addWidget(self.lbl_off_empty_title)
+        intro = QLabel("Le FNB58 peut enregistrer une courbe <b>tension + courant</b> dans sa mémoire, "
+                       "sans PC (par exemple pendant une charge loin de l'ordinateur). "
+                       "Cet onglet la récupère et l'affiche.")
+        intro.setWordWrap(True)
+        cl.addWidget(intro)
+        steps = QLabel(
+            "<ol style='margin-left:-20px'>"
+            "<li>Sur le FNB58, lancez un enregistrement depuis son menu d'enregistrement "
+            "hors-ligne (choisissez l'intervalle d'échantillonnage ; voir le manuel FNIRSI).</li>"
+            "<li>Laissez la mesure se dérouler, puis arrêtez l'enregistrement sur l'appareil.</li>"
+            "<li>Branchez le port <b>PC</b> du FNB58 à l'ordinateur : l'état passe à « Connecté ».</li>"
+            "<li>Cliquez sur <b>⇩ Importer depuis l'appareil</b>. Le transfert prend quelques secondes.</li>"
+            "</ol>")
+        steps.setWordWrap(True)
+        steps.setTextFormat(Qt.RichText)
+        cl.addWidget(steps)
+        note = QLabel("Seules la tension et le courant sont stockés ; la puissance, la capacité (mAh) "
+                      "et l'énergie (Wh) sont calculées à l'import. Export possible en CSV.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        cl.addWidget(note)
+        self.lbl_off_conn = QLabel("")
+        self.lbl_off_conn.setWordWrap(True)
+        cl.addWidget(self.lbl_off_conn)
+        cl.addStretch(1)
+        el.addStretch(1)
+        el.addWidget(card, 0)
+        el.addStretch(2)
+        self.off_stack.addWidget(empty)
+
+        # ---- page 1 : resultats (tuiles + courbes + curseur)
+        res = QWidget()
+        rl = QVBoxLayout(res)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(6)
+        tiles = QHBoxLayout()
+        tiles.setSpacing(6)
+        self.off_tiles = {}
+        for key, title, color in self.OFF_TILES:
+            f = QFrame()
+            f.setObjectName("offTile")
+            f.setStyleSheet(f"QFrame#offTile{{border-top:3px solid {color};}}")
+            fl = QVBoxLayout(f)
+            fl.setContentsMargins(8, 3, 8, 4)
+            fl.setSpacing(0)
+            t = QLabel(title)
+            t.setStyleSheet("color:#9aa5b1;font-size:11px;")
+            val = QLabel("—")
+            val.setStyleSheet(f"color:{color};font-size:16px;font-weight:600;"
+                              "font-family:Consolas,monospace;")
+            sub = QLabel("")
+            sub.setStyleSheet("color:#6b7785;font-size:11px;")
+            fl.addWidget(t)
+            fl.addWidget(val)
+            fl.addWidget(sub)
+            tiles.addWidget(f, 1)
+            self.off_tiles[key] = (val, sub)
+        rl.addLayout(tiles)
+        self.lbl_off_cursor = QLabel("Survolez les courbes pour lire les valeurs · molette = zoom, "
+                                     "clic droit > « View All » = vue complète")
+        self.lbl_off_cursor.setStyleSheet("font-family:Consolas,monospace;color:#9aa5b1;")
+        rl.addWidget(self.lbl_off_cursor)
         self.off_glw = pg.GraphicsLayoutWidget()
         self.off_glw.setBackground("#14181d")
         self.off_curves = {}
+        self.off_plots = []
+        self.off_vlines = []
         first = None
-        for n, (key, label, col) in enumerate((("V", "Tension (V)", COLORS["V"]),
-                                               ("I", "Courant (A)", COLORS["I"]),
-                                               ("P", "Puissance (W)", COLORS["P"]))):
+        specs = (("V", "Tension (V)", COLORS["V"]), ("I", "Courant (A)", COLORS["I"]),
+                 ("P", "Puissance (W)", COLORS["P"]))
+        for n, (key, label, col) in enumerate(specs):
             p = self.off_glw.addPlot(row=n, col=0, axisItems={"bottom": TimeAxis("bottom")})
             p.setLabel("left", label)
             p.showGrid(x=True, y=True, alpha=0.18)
@@ -1186,62 +1799,148 @@ class Main(QMainWindow):
             p.getAxis("left").enableAutoSIPrefix(False)
             p.setDownsampling(auto=True, mode="peak")
             p.setClipToView(True)
+            if n < len(specs) - 1:
+                p.getAxis("bottom").setStyle(showValues=False)
             if first is None:
                 first = p
             else:
                 p.setXLink(first)
             self.off_curves[key] = p.plot(pen=pg.mkPen(col, width=1.4))
-        v.addWidget(self.off_glw, 1)
-        self.offline = None            # (t, V, I) np arrays
+            vl = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen("#ffffff55"))
+            vl.setVisible(False)
+            p.addItem(vl, ignoreBounds=True)
+            self.off_vlines.append(vl)
+            self.off_plots.append(p)
+        self.off_glw.scene().sigMouseMoved.connect(self._off_mouse_moved)
+        rl.addWidget(self.off_glw, 1)
+        self.off_stack.addWidget(res)
+
+        self.offline = None            # (t, V, I, rate)
+        self._off_busy = False
+        self._off_acq = None
+        self.off_ui_timer = QTimer(self, interval=400, timeout=self._off_tick)
+        self.off_ui_timer.start()
+        self._off_tick()
         return w
+
+    def _off_status(self, text, color="#cfd8dc"):
+        self.lbl_off.setText(text)
+        self.lbl_off.setStyleSheet(f"color:{color};")
+
+    def _off_tick(self):
+        if self._off_busy and self.acq is not self._off_acq:      # acquisition relancee
+            self._off_busy = False
+            self.prog_import.setVisible(False)
+            self._off_status("Import interrompu (acquisition redémarrée)", "#E57373")
+        conn = bool(self.connected and self.acq)
+        en = conn and not self._off_busy
+        if self.btn_import.isEnabled() != en:
+            self.btn_import.setEnabled(en)
+        tip = ("Transfert en cours…" if self._off_busy else
+               "Lit la courbe stockée dans la mémoire du FNB58" if conn else
+               "Aucun appareil connecté : branchez le port PC du FNB58 (ou activez la Démo)")
+        if self.btn_import.toolTip() != tip:
+            self.btn_import.setToolTip(tip)
+        ctext = ("<span style='color:#81C784'>● Appareil connecté : prêt à importer.</span>" if conn
+                 else "<span style='color:#E57373'>● Aucun appareil connecté.</span>")
+        if self.lbl_off_conn.text() != ctext:
+            self.lbl_off_conn.setText(ctext)
+        has = self.offline is not None and not self._off_busy
+        if self.btn_off_csv.isEnabled() != has:
+            self.btn_off_csv.setEnabled(has)
+            self.btn_off_csv.setToolTip("Enregistrer les points importés en CSV" if has
+                                        else "Importez d'abord un enregistrement")
 
     def on_import_clicked(self):
         if not self.connected or not self.acq:
             QMessageBox.warning(self, "Importer", "Aucun appareil connecté.")
             return
+        if self._off_busy:
+            return
         if self.offline is not None and QMessageBox.question(
                 self, "Importer", "L'enregistrement importé actuel sera remplacé. Continuer ?") \
                 != QMessageBox.Yes:
             return
-        self.btn_import.setEnabled(False)
-        self.prog_import.setValue(0)
-        self.lbl_off.setText("Lecture de l'enregistrement…")
+        self._off_busy = True
+        self._off_acq = self.acq
+        self.prog_import.setRange(0, 0)               # indetermine jusqu'a l'en-tete
+        self.prog_import.setVisible(True)
+        self._off_status("Lecture de l'en-tête de l'enregistrement…")
         self.logmsg("Import hors-ligne demandé")
+        self._off_tick()
         self.acq.start_import()
 
     def on_rec_progress(self, got, total):
-        self.prog_import.setValue(int(100 * got / total) if total else 0)
-        self.lbl_off.setText(f"Transfert : {got} / {total} points…")
+        self.prog_import.setRange(0, max(1, total))
+        self.prog_import.setValue(got)
+        self.prog_import.setFormat("%p %")
+        self.prog_import.setVisible(True)
+        self._off_status(f"Transfert : {got} / {total} points…")
 
     def on_rec_failed(self, why):
-        self.btn_import.setEnabled(True)
-        self.lbl_off.setText(f"Échec de l'import : {why}")
+        self._off_busy = False
+        self.prog_import.setVisible(False)
+        self._off_status(f"Échec de l'import : {why}", "#E57373")
         self.logmsg(f"Import hors-ligne échoué : {why}")
+        self._off_tick()
 
     def on_rec_done(self, arr, rate):
-        self.btn_import.setEnabled(True)
+        self._off_busy = False
+        self.prog_import.setVisible(False)
+        self._off_tick()
         if len(arr) == 0:
-            self.prog_import.setValue(0)
-            self.lbl_off.setText("Aucune donnée enregistrée dans l'appareil.")
+            self._off_status("L'appareil ne contient aucun enregistrement.", "#FFB74D")
+            if self.offline is None:
+                self.lbl_off_empty_title.setText("L'appareil ne contient aucun enregistrement")
+                self.off_stack.setCurrentIndex(0)
             self.logmsg("Import : aucune donnée enregistrée dans l'appareil")
             return
-        self.prog_import.setValue(100)
+        rate = rate if rate > 0 else 1.0
         t = np.arange(len(arr)) / rate
         V, I = arr[:, 0], arr[:, 1]
         P = V * I
         self.offline = (t, V, I, rate)
         for key, y in (("V", V), ("I", I), ("P", P)):
             self.off_curves[key].setData(t, y)
+        for p in self.off_plots:
+            p.enableAutoRange()
         dt = 1.0 / rate
         mah = float(np.sum(I)) * dt / 3.6
         mwh = float(np.sum(P)) * dt / 3.6
-        self.lbl_off.setText(
-            f"{len(arr)} points à {fmt_num(rate, 2)} éch/s — durée {fmt_dur(len(arr) * dt)}\n"
-            f"Tension {fmt_num(V.min(), 3)} → {fmt_num(V.max(), 3)} V   "
-            f"Courant max {fmt_num(I.max(), 3)} A   Puissance max {fmt_num(P.max(), 2)} W\n"
-            f"Capacité {fmt_num(mah, 1)} mAh   Énergie {fmt_num(mwh / 1000, 4)} Wh")
-        self.btn_off_csv.setEnabled(True)
+        tiles = {
+            "dur": (fmt_dur(len(arr) * dt), f"{len(arr)} pts · {fmt_num(rate, 2)} éch/s"),
+            "vmin": (f"{fmt_num(V.min(), 3)} V", f"moy. {fmt_num(V.mean(), 3)} V"),
+            "vmax": (f"{fmt_num(V.max(), 3)} V", f"écart {fmt_num((V.max() - V.min()) * 1000, 0)} mV"),
+            "imax": (f"{fmt_num(I.max(), 3)} A", f"moy. {fmt_num(I.mean(), 3)} A"),
+            "pmax": (f"{fmt_num(P.max(), 2)} W", f"moy. {fmt_num(P.mean(), 2)} W"),
+            "mah": (f"{fmt_num(mah, 1)} mAh", ""),
+            "wh": (f"{fmt_num(mwh / 1000, 4)} Wh", f"{fmt_num(mwh, 1)} mWh"),
+        }
+        for key, (val, sub) in tiles.items():
+            self.off_tiles[key][0].setText(val)
+            self.off_tiles[key][1].setText(sub)
+        self.off_stack.setCurrentIndex(1)
+        self._off_status(f"Importé à {datetime.now():%H:%M} : {len(arr)} points, "
+                         f"{fmt_dur(len(arr) * dt)}", "#81C784")
+        self._off_tick()
         self.logmsg(f"Import hors-ligne : {len(arr)} points, {fmt_num(mah, 1)} mAh")
+
+    def _off_mouse_moved(self, pos):
+        if self.offline is None:
+            return
+        for p in self.off_plots:
+            if p.sceneBoundingRect().contains(pos):
+                x = p.vb.mapSceneToView(pos).x()
+                t, V, I, rate = self.offline
+                k = int(np.clip(round(x * rate), 0, len(t) - 1))
+                for vl in self.off_vlines:
+                    vl.setPos(t[k])
+                    vl.setVisible(True)
+                self.lbl_off_cursor.setText(
+                    f"Curseur  t {fmt_dur(t[k])}   {fmt_num(V[k], 3)} V   {fmt_num(I[k], 3)} A   "
+                    f"{fmt_num(V[k] * I[k], 2)} W   (point {k + 1}/{len(t)})")
+                self.lbl_off_cursor.setStyleSheet("font-family:Consolas,monospace;color:#cfd8dc;")
+                return
 
     def export_offline_csv(self):
         if self.offline is None:
@@ -1259,6 +1958,7 @@ class Main(QMainWindow):
             wr.writerow(["Temps (s)", "Tension (V)", "Courant (A)", "Puissance (W)"])
             for k in range(len(t)):
                 wr.writerow([f(t[k], 3), f(V[k], 5), f(I[k], 5), f(V[k] * I[k], 4)])
+        self._off_status(f"Exporté : {os.path.basename(path)} ({len(t)} lignes)", "#81C784")
         self.logmsg(f"Enregistrement hors-ligne exporté : {path}")
 
     def _build_stats_tab(self):
