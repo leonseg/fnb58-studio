@@ -9,7 +9,12 @@ Logiciel Windows pour le testeur USB FNIRSI FNB58 (compatible FNB48S, FNB48, C1)
 - Session de charge : seuil de courant, fin de charge auto, arrêt de l'enregistrement
 - Alarmes V max/min, I max, P max, température (mesure en rouge, barre d'état, son, Journal)
 - Enregistrement CSV (100/s, 10/s, 1/s, 1/10 s), format Excel FR
-- Déclenchement QC 2.0 / QC 3.0 / FCP / SCP / AFC avec plan d'étapes, import hors-ligne
+- Déclenchement USB-PD choisi dans le menu du FNB58 : niveau détecté et confirmé d'après VBUS
+  (PD fixe 5 à 48 V, PPS / AVS), journalisé
+- Déclenchement QC 2.0 / QC 3.0 / FCP / SCP / AFC depuis le PC, **expérimental** (à autoriser à
+  chaque session : la commande peut figer certains FNB58, notamment si le chargeur ne prend pas en
+  charge le protocole demandé), avec plan d'étapes
+- Import de l'enregistrement hors-ligne
 - Export CSV, capture PNG, mode démo, réglages mémorisés
 - Thème clair ou sombre selon Windows (ou forcé : Affichage › Thème), couleur d'accentuation du système
 - Estimation du mode de charge (niveau VBUS + signature D+/D−)
@@ -29,11 +34,15 @@ capture chaque onglet dans `design_shots/` sans jamais accéder à l'appareil.
 ## Construire l'exe
 
 ```
-python -m PyInstaller --onefile --windowed --name FNB58Studio --icon fnb58.ico --add-data "icons;icons" --hidden-import hid --hidden-import PySide6.QtSvg --hidden-import PySide6.QtOpenGL --hidden-import PySide6.QtOpenGLWidgets fnb58_studio.py
+python -m PyInstaller --noconfirm --onefile --windowed --name FNB58Studio --icon fnb58.ico --add-data "icons;icons" --hidden-import hid --hidden-import PySide6.QtSvg --hidden-import PySide6.QtOpenGL --hidden-import PySide6.QtOpenGLWidgets --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets --exclude-module PySide6.QtPdf --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQml --exclude-module PySide6.Qt3DCore --exclude-module PySide6.QtMultimedia --exclude-module PySide6.QtSql --exclude-module PySide6.QtNetwork --exclude-module PySide6.QtCharts --exclude-module PySide6.QtDataVisualization --exclude-module PyQt5 --exclude-module PyQt6 --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module pandas --exclude-module IPython fnb58_studio.py
 ```
 
 `--add-data "icons;icons"` embarque les icônes (lues depuis `sys._MEIPASS` dans l'exe) ;
-`PySide6.QtSvg` est nécessaire pour les dessiner.
+`PySide6.QtSvg` est nécessaire pour les dessiner. Les traductions Qt (`qtbase_fr`, boutons
+Oui / Non, menus contextuels) sont reprises de PySide6.
+
+Test rapide de l'exe, sans appareil : `dist\FNB58Studio.exe --no-usb --demo --selftest 6`
+(écrit `selftest.txt` et `selftest.png` à côté de l'exe).
 
 ## Licences
 
