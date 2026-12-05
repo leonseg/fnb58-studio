@@ -1,14 +1,14 @@
-import os, sys
+import os, sys, tempfile
+os.environ["FNB58_NO_USB"] = "1"          # jamais d'acces USB pendant les tests
+os.environ.setdefault("FNB58_SETTINGS", os.path.join(tempfile.mkdtemp(), "test.ini"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fnb58_studio as fs
 fs.hid.enumerate = lambda *a, **k: []
-import pyqtgraph as pg
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QMessageBox
 from PySide6.QtCore import QTimer
 QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
-pg.setConfigOptions(antialias=False, foreground="#b0bec5")
-app=QApplication([]); app.setStyle("Fusion"); app.setStyleSheet(fs.DARK_QSS)
-w=fs.Main(); w.show(); w.showMaximized()
+app=fs.setup_app([])
+w=fs.Main(no_usb=True); w.show(); w.showMaximized()
 os.makedirs("merged", exist_ok=True)
 def shot(i): w.tabs.setCurrentIndex(i); app.processEvents(); w.grab().save(f"merged/tab{i}.png")
 def s0(): shot(0); w.grab().save("merged/disconnected.png"); w.act_demo.setChecked(True); w.toggle_demo(True)
