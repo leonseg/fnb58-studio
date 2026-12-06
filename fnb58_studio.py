@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 import pyqtgraph as pg
 
 APP_NAME = "FNB58 Studio"
-VERSION = "1.4"
+VERSION = "1.5"
 
 # --no-usb (ou FNB58_NO_USB=1) : aucune detection USB, pour tester l'interface sans risque
 NO_USB = os.environ.get("FNB58_NO_USB", "").strip() == "1"
@@ -1313,6 +1313,7 @@ class Main(QMainWindow):
         self._build_menus()
         self._build_statusbar()
         self._load_settings()
+        self._start_update_service()
         self._install_polish()
         self.restyle_all()
         hints = QGuiApplication.styleHints()
@@ -1720,7 +1721,8 @@ class Main(QMainWindow):
         sg = QHBoxLayout()
         sg.setContentsMargins(12, 10, 12, 8)
         sg.setSpacing(32)
-        for boxes in ((sess, rec), (al_box, disp)):
+        upd_box = self._build_update_box(grid)
+        for boxes in ((sess, rec, upd_box), (al_box, disp)):
             col = QVBoxLayout()
             col.setSpacing(20)
             for b in boxes:
@@ -1910,6 +1912,12 @@ class Main(QMainWindow):
                             icon="question_circle_20_regular")
         self.act_help.setShortcutContext(Qt.ApplicationShortcut)
         m.addAction(self.act_help)
+        a_upd = act("Rechercher des mises à jour…", lambda: self.check_updates(manual=True),
+                    icon="arrow_download_20_regular")
+        a_upd.setMenuRole(QAction.ApplicationSpecificRole)
+        m.addAction(a_upd)
+        m.addAction(act("Toutes les versions (GitHub)",
+                        lambda: QDesktopServices.openUrl(QUrl(RELEASES_PAGE))))
         m.addSeparator()
         a_about = act(f"À propos de {APP_NAME}", self.show_about)
         a_about.setMenuRole(QAction.AboutRole)
@@ -1982,6 +1990,14 @@ class Main(QMainWindow):
         self.lbl_flash.setObjectName("muted")
         h.addWidget(self.lbl_flash, 1)
         self._flash_timer = QTimer(self, singleShot=True, timeout=lambda: self.lbl_flash.setText(""))
+
+        self.btn_update_sb = QToolButton()
+        self.btn_update_sb.setObjectName("linkButton")
+        self.btn_update_sb.setCursor(Qt.PointingHandCursor)
+        self.btn_update_sb.setToolTip("Voir la nouvelle version et l'installer")
+        self.btn_update_sb.clicked.connect(self.show_update_dialog)
+        self.btn_update_sb.setVisible(False)
+        h.addWidget(self.btn_update_sb)
 
         self.sb_trig_icon = icon_label()
         self.lbl_trig_sb = QLabel("")
@@ -4540,7 +4556,7 @@ le mode <b>Démo</b> (menu Appareil) génère des mesures simulées.</p>
              "autostop": self.chk_autostop, "stop_rec": self.chk_stop_rec, "beep": self.chk_beep,
              "rec_rate": self.cb_rec_rate, "excel_fr": self.chk_excel_fr, "smooth": self.cb_smooth,
              "window": self.cb_window, "auto_y": self.act_auto_y, "panel": self.act_panel,
-             "trig_mode": self.cb_trig_mode}     # chk_trig_pc : jamais memorise (a reconfirmer)
+             "trig_mode": self.cb_trig_mode, "upd_auto": self.chk_upd_auto}     # chk_trig_pc : jamais memorise (a reconfirmer)
         for k, (chk, sp) in self.alarms.items():
             w[f"al_{k}_on"] = chk
             w[f"al_{k}_val"] = sp
@@ -4587,6 +4603,186 @@ le mode <b>Démo</b> (menu Appareil) génère des mesures simulées.</p>
                 s.setValue(key, wid.currentIndex())
         s.setValue("geometry", self.saveGeometry())
 
+    # ---------------------------------------------------------------- mises a jour
+    def _build_update_box(self, grid):
+        box = QGroupBox("Mises à jour")
+        g = grid(box)
+        self.chk_upd_auto = QCheckBox("Rechercher une nouvelle version au démarrage")
+        self.chk_upd_auto.setChecked(True)
+        self.chk_upd_auto.setToolTip(f"Consulte les versions publiées sur GitHub ({GITHUB_REPO})")
+        self.lbl_upd = QLabel(f"Version installée : {CURRENT_VERSION}")
+        self.lbl_upd.setObjectName("muted")
+        self.lbl_upd.setWordWrap(True)
+        self.btn_upd = QPushButton("Rechercher maintenant")
+        self.btn_upd.clicked.connect(lambda: self.check_updates(manual=True))
+        g.addWidget(self.chk_upd_auto, 0, 0, 1, 3)
+        g.addWidget(self.btn_upd, 1, 0)
+        g.addWidget(self.lbl_upd, 1, 1, 1, 2)
+        return box
+
+    def _start_update_service(self):
+        self._upd_checker = None
+        self._upd_dl = None
+        self._upd_info = None
+        self._restart_path = None
+        if not cleanup_old_update():
+            QTimer.singleShot(8000, cleanup_old_update)
+        quiet = (os.environ.get("FNB58_NO_UPDATE", "").strip() == "1"
+                 or bool(os.environ.get("FNB58_SETTINGS", "").strip()) or "--selftest" in sys.argv)
+        if not quiet and self.chk_upd_auto.isChecked():
+            QTimer.singleShot(4000, lambda: self.check_updates(manual=False))
+
+    def check_updates(self, manual=False):
+        if self._upd_checker is not None and self._upd_checker.isRunning():
+            return
+        self.lbl_upd.setText("Recherche d'une nouvelle version…")
+        self.btn_upd.setEnabled(False)
+        c = self._upd_checker = UpdateChecker(self)
+        c.found.connect(lambda info: self._on_update_info(info, manual))
+        c.failed.connect(lambda why: self._on_update_failed(why, manual))
+        c.start()
+
+    def _on_update_failed(self, why, manual):
+        self.btn_upd.setEnabled(True)
+        self.lbl_upd.setText(f"Version installée : {CURRENT_VERSION} · vérification impossible ({why})")
+        if manual:
+            QMessageBox.warning(self, "Mises à jour", f"Impossible de vérifier les mises à jour :\n{why}.")
+
+    def _on_update_info(self, info, manual):
+        self.btn_upd.setEnabled(True)
+        now = datetime.now().strftime("%d/%m %H:%M")
+        if not is_newer(info["version"]):
+            self.lbl_upd.setText(f"Version installée : {CURRENT_VERSION} · à jour (vérifié le {now})")
+            if manual:
+                QMessageBox.information(self, "Mises à jour",
+                                        f"{APP_NAME} {CURRENT_VERSION} est la version la plus récente.")
+            return
+        self._upd_info = info
+        self.lbl_upd.setText(f"Version installée : {CURRENT_VERSION} · "
+                             f"version {info['version']} disponible")
+        self.btn_update_sb.setText(f"Mise à jour {info['version']} disponible")
+        self.btn_update_sb.setVisible(True)
+        self.logmsg(f"Mise à jour disponible : {APP_NAME} {info['version']} "
+                    f"(installée : {CURRENT_VERSION})")
+        skipped = str(self.settings.value("upd_skip", "") or "")
+        if manual or skipped != info["version"]:
+            self.show_update_dialog()
+
+    def show_update_dialog(self):
+        info = self._upd_info
+        if info is None:
+            self.check_updates(manual=True)
+            return
+        asset = info.get("asset")
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Mise à jour disponible")
+        dlg.setWindowIcon(app_icon())
+        dlg.resize(520, 420)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(16, 16, 16, 12)
+        v.setSpacing(10)
+        title = QLabel(f"{APP_NAME} {info['version']} est disponible")
+        title.setFont(ui_font(13, semibold=True))
+        sub = QLabel(f"Version installée : {CURRENT_VERSION}")
+        sub.setObjectName("muted")
+        v.addWidget(title)
+        v.addWidget(sub)
+        notes = QTextBrowser()
+        notes.setOpenExternalLinks(True)
+        notes.setMarkdown(info.get("notes") or "Aucune note de version.")
+        v.addWidget(notes, 1)
+        bar = QProgressBar()
+        bar.setVisible(False)
+        state = QLabel("")
+        state.setWordWrap(True)
+        state.setObjectName("muted")
+        v.addWidget(bar)
+        v.addWidget(state)
+        auto = asset is not None and can_self_install()
+        if auto and self.rec_file:
+            state.setText("Un enregistrement est en cours : il sera arrêté et fermé proprement "
+                          "avant le redémarrage.")
+        elif asset is None:
+            state.setText("Aucun fichier pour cet ordinateur dans cette version : "
+                          "ouvrez la page GitHub.")
+        elif not auto:
+            state.setText("Lancé depuis les sources : le fichier sera téléchargé, "
+                          "sans remplacer l'application.")
+        bb = QDialogButtonBox()
+        b_go = bb.addButton("Installer et redémarrer" if auto else "Télécharger",
+                            QDialogButtonBox.AcceptRole)
+        b_go.setObjectName("primary")
+        b_go.setEnabled(asset is not None)
+        b_web = bb.addButton("Voir sur GitHub", QDialogButtonBox.HelpRole)
+        b_skip = bb.addButton("Ignorer cette version", QDialogButtonBox.RejectRole)
+        b_later = bb.addButton("Plus tard", QDialogButtonBox.RejectRole)
+        v.addWidget(bb)
+        b_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(info["url"])))
+
+        def skip():
+            self.settings.setValue("upd_skip", info["version"])
+            self.btn_update_sb.setVisible(False)
+            dlg.reject()
+        b_skip.clicked.connect(skip)
+        b_later.clicked.connect(dlg.reject)
+
+        def failed(why):
+            bar.setVisible(False)
+            state.setText(f"Échec du téléchargement : {why}")
+            for b in (b_go, b_skip):
+                b.setEnabled(True)
+            self.logmsg(f"Mise à jour : échec du téléchargement ({why})")
+
+        def progress(got, total):
+            bar.setRange(0, max(total, 1) if total else 0)
+            if total:
+                bar.setValue(got)
+            state.setText(f"Téléchargement… {got / 1e6:.1f} / {total / 1e6:.1f} Mo".replace(".", ","))
+
+        def downloaded(path):
+            bar.setVisible(False)
+            if not auto:
+                dest = os.path.join(os.path.expanduser("~"), "Downloads", os.path.basename(path))
+                try:
+                    import shutil
+                    shutil.move(path, dest)
+                    path = dest
+                except OSError:
+                    pass
+                QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
+                state.setText(f"Téléchargé : {path}")
+                return
+            state.setText("Installation…")
+            QApplication.processEvents()
+            try:
+                new = install_update(path, relaunch=True)
+            except Exception as e:  # noqa: BLE001
+                failed(f"installation impossible ({e})")
+                return
+            self.logmsg(f"Mise à jour {info['version']} installée, redémarrage")
+            self._restart_path = new if sys.platform == "win32" else None
+            dlg.accept()
+            self.close()
+
+        def go():
+            b_go.setEnabled(False)
+            b_skip.setEnabled(False)
+            bar.setVisible(True)
+            bar.setRange(0, 0)
+            state.setText("Téléchargement…")
+            d = self._upd_dl = UpdateDownloader(asset, self)
+            d.progress.connect(progress)
+            d.done.connect(downloaded)
+            d.failed.connect(failed)
+            d.start()
+        b_go.clicked.connect(go)
+
+        def on_close(_r):
+            if self._upd_dl is not None and self._upd_dl.isRunning():
+                self._upd_dl.cancel()
+        dlg.finished.connect(on_close)
+        dlg.exec()
+
     def closeEvent(self, e):
         self._save_settings()
         if self.rec_file:
@@ -4595,6 +4791,255 @@ le mode <b>Démo</b> (menu Appareil) génère des mesures simulées.</p>
             self.acq.stop()
             self.acq.wait(3000)
         e.accept()
+        if getattr(self, "_restart_path", None):
+            try:
+                relaunch_app(self._restart_path)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# ----------------------------------------------------------------------------- mises a jour
+# Verifie la derniere release GitHub publique, telecharge le fichier de la plateforme et
+# remplace l'application (exe Windows renomme puis remplace ; app Mac echangee apres fermeture).
+GITHUB_REPO = "leonseg/fnb58-studio"
+RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
+RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+# FNB58_FAKE_VERSION=1.0 : se faire passer pour une vieille version (tests de mise a jour)
+CURRENT_VERSION = os.environ.get("FNB58_FAKE_VERSION", "").strip() or VERSION
+
+
+def parse_version(text):
+    """« v1.10 » -> (1, 10) ; ce qui n'est pas un nombre est ignore."""
+    out = []
+    for part in str(text).strip().lstrip("vV").split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        if not digits:
+            break
+        out.append(int(digits))
+    return tuple(out)
+
+
+def is_newer(remote, local=None):
+    r, l = parse_version(remote), parse_version(local or CURRENT_VERSION)
+    return bool(r) and r > l
+
+
+def _ssl_context():
+    import ssl
+    if IS_MAC:                     # Python embarque sur Mac : pas toujours les certificats systeme
+        try:
+            import certifi
+            return ssl.create_default_context(cafile=certifi.where())
+        except Exception:  # noqa: BLE001
+            pass
+    return ssl.create_default_context()
+
+
+def _http_get(url, timeout=15):
+    import urllib.request
+    req = urllib.request.Request(url, headers={
+        "User-Agent": f"FNB58Studio/{CURRENT_VERSION}",
+        "Accept": "application/vnd.github+json"})
+    return urllib.request.urlopen(req, timeout=timeout, context=_ssl_context())
+
+
+def _mac_is_arm():
+    import platform
+    if platform.machine() == "arm64":
+        return True
+    try:                            # app Intel lancee par Rosetta sur un Mac Apple Silicon
+        import subprocess
+        r = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True,
+                           timeout=3)
+        return r.stdout.strip() == "1"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def platform_asset(assets):
+    """Fichier de la release pour cette machine (exe Windows, dmg Mac Apple Silicon / Intel)."""
+    if IS_MAC:
+        suffix = "-mac-apple-silicon.dmg" if _mac_is_arm() else "-mac-intel.dmg"
+    elif sys.platform == "win32":
+        suffix = "-windows.exe"
+    else:
+        return None
+    for a in assets or []:
+        if str(a.get("name", "")).lower().endswith(suffix):
+            return a
+    return None
+
+
+def can_self_install():
+    """Remplacement automatique seulement depuis l'app construite (pas depuis les sources)."""
+    if not getattr(sys, "frozen", False):
+        return False
+    if sys.platform == "win32":
+        return sys.executable.lower().endswith(".exe")
+    if IS_MAC:
+        return _mac_bundle() is not None
+    return False
+
+
+def _mac_bundle():
+    p = os.path.realpath(sys.executable)
+    while p not in ("/", "") and not p.endswith(".app"):
+        p = os.path.dirname(p)
+    return p if p.endswith(".app") else None
+
+
+def install_update(path, relaunch=True):
+    """Remplace l'application par le fichier telecharge. Windows : l'exe en cours est renomme
+    en .old (permis meme s'il tourne) puis remplace ; le relancement se fait apres fermeture.
+    Mac : l'app du .dmg est copiee a cote, puis un petit script l'echange apres la fermeture."""
+    import shutil
+    import subprocess
+    if sys.platform == "win32":
+        cur = sys.executable
+        old = cur + ".old"
+        try:
+            os.remove(old)
+        except FileNotFoundError:
+            pass
+        os.replace(cur, old)
+        try:
+            shutil.move(path, cur)
+        except Exception:
+            os.replace(old, cur)
+            raise
+        return cur
+    if IS_MAC:
+        bundle = _mac_bundle()
+        if bundle is None:
+            raise RuntimeError("application Mac introuvable")
+        if not os.access(os.path.dirname(bundle), os.W_OK):
+            raise PermissionError(f"pas le droit d'écrire dans {os.path.dirname(bundle)}")
+        mnt = tempfile.mkdtemp(prefix="fnb58_dmg_")
+        subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen",
+                        "-mountpoint", mnt, path], check=True, capture_output=True, timeout=120)
+        staged = bundle + ".new"
+        try:
+            apps = [n for n in os.listdir(mnt) if n.endswith(".app")]
+            if not apps:
+                raise RuntimeError("aucune application dans l'image disque")
+            shutil.rmtree(staged, ignore_errors=True)
+            subprocess.run(["ditto", os.path.join(mnt, apps[0]), staged], check=True,
+                           capture_output=True, timeout=300)
+        finally:
+            subprocess.run(["hdiutil", "detach", mnt, "-force"], capture_output=True, timeout=60)
+        subprocess.run(["xattr", "-dr", "com.apple.quarantine", staged], capture_output=True)
+        # apres la fin de ce processus : ancienne app de cote, nouvelle en place (retour arriere
+        # si l'echange echoue), puis relance
+        script = ('while kill -0 "$3" 2>/dev/null; do sleep 0.2; done; '
+                  'rm -rf "$1.old"; mv "$1" "$1.old" && '
+                  '{ mv "$2" "$1" && rm -rf "$1.old" || mv "$1.old" "$1"; }; '
+                  + ('open "$1"' if relaunch else "true"))
+        subprocess.Popen(["/bin/sh", "-c", script, "sh", bundle, staged, str(os.getpid())],
+                         start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return bundle
+    raise RuntimeError("installation automatique non prise en charge sur ce système")
+
+
+def relaunch_app(path):
+    """Relance l'exe Windows mis a jour, independant de ce processus (PyInstaller onefile)."""
+    import subprocess
+    env = dict(os.environ)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    env.pop("FNB58_FAKE_VERSION", None)
+    flags = 0x00000008 | 0x00000200          # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([path], env=env, creationflags=flags, close_fds=True,
+                     cwd=os.path.dirname(path))
+
+
+def cleanup_old_update():
+    """Supprime l'ancien exe (.old) laisse par une mise a jour Windows."""
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        try:
+            os.remove(sys.executable + ".old")
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False                     # ancien processus encore en train de se fermer
+    return True
+
+
+class UpdateChecker(QThread):
+    """Lit la derniere release GitHub (sans compte : API publique)."""
+    found = Signal(dict)
+    failed = Signal(str)
+
+    def run(self):
+        try:
+            with _http_get(RELEASES_API) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            self.found.emit({
+                "version": str(data.get("tag_name", "")).lstrip("vV"),
+                "name": data.get("name") or data.get("tag_name", ""),
+                "notes": data.get("body") or "",
+                "url": data.get("html_url") or RELEASES_PAGE,
+                "asset": platform_asset(data.get("assets")),
+            })
+        except Exception as e:  # noqa: BLE001
+            code = getattr(e, "code", None)
+            if code == 404:
+                self.failed.emit("aucune version publiée sur GitHub")
+            elif code == 403:
+                self.failed.emit("GitHub limite les vérifications ; réessayez dans une heure")
+            else:
+                self.failed.emit(f"GitHub injoignable ({getattr(e, 'reason', None) or e})")
+
+
+class UpdateDownloader(QThread):
+    """Telecharge le fichier de la release, controle la taille et l'empreinte SHA-256."""
+    progress = Signal(int, int)
+    done = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, asset, parent=None):
+        super().__init__(parent)
+        self.asset = asset
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+
+    def run(self):
+        import hashlib
+        name = self.asset["name"]
+        dest_dir = tempfile.mkdtemp(prefix="fnb58_update_")
+        dest = os.path.join(dest_dir, name)
+        total = int(self.asset.get("size") or 0)
+        h = hashlib.sha256()
+        got = 0
+        try:
+            with _http_get(self.asset["browser_download_url"], timeout=30) as r, \
+                    open(dest, "wb") as f:
+                total = int(r.headers.get("Content-Length") or total)
+                while True:
+                    if self._cancel:
+                        raise RuntimeError("annulé")
+                    chunk = r.read(256 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    h.update(chunk)
+                    got += len(chunk)
+                    self.progress.emit(got, total)
+            if total and got != total:
+                raise RuntimeError(f"fichier incomplet ({got} / {total} octets)")
+            digest = str(self.asset.get("digest") or "")
+            if digest.startswith("sha256:") and digest[7:].lower() != h.hexdigest():
+                raise RuntimeError("empreinte SHA-256 différente de celle de GitHub")
+            self.done.emit(dest)
+        except Exception as e:  # noqa: BLE001
+            try:
+                os.remove(dest)
+            except OSError:
+                pass
+            self.failed.emit(str(e))
+
 
 
 def _install_fr_translation(app):
@@ -4637,6 +5082,10 @@ def main():
     global NO_USB
     if "--no-usb" in sys.argv:
         NO_USB = True
+    if "--install-update" in sys.argv:     # test de l'installation (CI) : remplace et quitte
+        dest = install_update(sys.argv[sys.argv.index("--install-update") + 1], relaunch=False)
+        print(f"installe : {dest}")
+        sys.exit(0)
     app = setup_app()
     w = Main(demo="--demo" in sys.argv, no_usb=NO_USB)
     w.show()

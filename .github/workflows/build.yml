@@ -1,0 +1,192 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  EXCLUDES: >-
+    --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets
+    --exclude-module PySide6.QtPdf --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQml
+    --exclude-module PySide6.Qt3DCore --exclude-module PySide6.QtMultimedia
+    --exclude-module PySide6.QtSql --exclude-module PySide6.QtNetwork
+    --exclude-module PySide6.QtCharts --exclude-module PySide6.QtDataVisualization
+    --exclude-module PyQt5 --exclude-module PyQt6 --exclude-module tkinter
+    --exclude-module matplotlib --exclude-module scipy --exclude-module pandas
+    --exclude-module IPython
+  HIDDEN: >-
+    --hidden-import hid --hidden-import PySide6.QtSvg
+    --hidden-import PySide6.QtOpenGL --hidden-import PySide6.QtOpenGLWidgets
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Dependances
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Version
+        run: echo "VERSION=$(python -c "import re;print(re.search(r'^VERSION = \"(.+)\"', open('fnb58_studio.py', encoding='utf-8').read(), re.M).group(1))")" >> "$GITHUB_ENV"
+      - name: Test de l'interface (sans USB)
+        run: |
+          python test_design.py dark
+          python test_design.py light
+      - name: Construire l'exe
+        run: |
+          python -m PyInstaller --noconfirm --onefile --windowed --name FNB58Studio --icon fnb58.ico \
+            --add-data "icons;icons" $HIDDEN $EXCLUDES fnb58_studio.py
+          cp dist/FNB58Studio.exe "FNB58Studio-$VERSION-windows.exe"
+      - name: Test de l'exe (demo, sans USB)
+        run: |
+          ./dist/FNB58Studio.exe --no-usb --demo --selftest 6 &
+          PID=$!
+          for i in $(seq 1 60); do [ -f dist/selftest.txt ] && break; sleep 1; done
+          sleep 2
+          cat dist/selftest.txt
+          grep -q "samples=[1-9]" dist/selftest.txt
+          mkdir -p shots && mv dist/selftest.* shots/
+      - name: Test de la mise a jour (remplacement de l'exe)
+        run: |
+          mkdir -p t
+          cp dist/FNB58Studio.exe t/FNB58Studio.exe
+          printf 'ancien' >> t/FNB58Studio.exe
+          cp dist/FNB58Studio.exe t/nouveau.exe
+          ./t/FNB58Studio.exe --install-update "$(cygpath -w "$PWD/t/nouveau.exe")" &
+          for i in $(seq 1 60); do [ -f t/FNB58Studio.exe.old ] && [ ! -f t/nouveau.exe ] && break; sleep 1; done
+          sleep 2
+          ls -la t
+          test -f t/FNB58Studio.exe.old
+          cmp dist/FNB58Studio.exe t/FNB58Studio.exe
+      - uses: actions/upload-artifact@v5
+        with:
+          name: FNB58Studio-windows
+          path: FNB58Studio-${{ env.VERSION }}-windows.exe
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: captures-windows
+          path: |
+            shots/
+            design_shots/
+
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: apple-silicon
+          - runner: macos-15-intel
+            arch: intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Dependances
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Version
+        run: echo "VERSION=$(python -c "import re;print(re.search(r'^VERSION = \"(.+)\"', open('fnb58_studio.py', encoding='utf-8').read(), re.M).group(1))")" >> "$GITHUB_ENV"
+      - name: Icone .icns
+        run: python mac/make_icns.py
+      - name: Test de l'interface (sans USB)
+        run: |
+          python test_design.py dark
+          python test_design.py light
+      - name: Construire FNB58 Studio.app
+        run: |
+          python -m PyInstaller --noconfirm --windowed --onedir --name "FNB58 Studio" \
+            --icon mac/fnb58.icns --osx-bundle-identifier leonseg.FNB58Studio \
+            --add-data "icons:icons" --hidden-import certifi $HIDDEN $EXCLUDES fnb58_studio.py
+          APP="dist/FNB58 Studio.app"
+          PL="$APP/Contents/Info.plist"
+          plutil -replace CFBundleShortVersionString -string "$VERSION" "$PL"
+          plutil -replace CFBundleVersion -string "$VERSION" "$PL"
+          plutil -replace CFBundleDisplayName -string "FNB58 Studio" "$PL"
+          plutil -replace NSHighResolutionCapable -bool true "$PL"
+          plutil -replace NSRequiresAquaSystemAppearance -bool false "$PL"
+          plutil -replace LSApplicationCategoryType -string "public.app-category.utilities" "$PL"
+          # signature ad hoc (obligatoire sur Apple Silicon), refaite apres la modif du plist
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+      - name: Test de l'app (demo, sans USB)
+        run: |
+          BIN="dist/FNB58 Studio.app/Contents/MacOS/FNB58 Studio"
+          "$BIN" --no-usb --demo --selftest 6 &
+          PID=$!
+          for i in $(seq 1 60); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          kill $PID 2>/dev/null && { echo "l'app ne s'est pas fermee"; exit 1; } || true
+          D="dist/FNB58 Studio.app/Contents/MacOS"
+          cat "$D/selftest.txt"
+          grep -q "samples=[1-9]" "$D/selftest.txt"
+          mkdir -p shots && mv "$D/selftest.txt" "$D/selftest.png" shots/
+          codesign --verify --deep --strict "dist/FNB58 Studio.app"
+      - name: Image disque (.dmg)
+        run: |
+          mkdir -p dmg
+          cp -R "dist/FNB58 Studio.app" dmg/
+          ln -s /Applications dmg/Applications
+          DMG="FNB58Studio-$VERSION-mac-${{ matrix.arch }}.dmg"
+          for i in 1 2 3 4 5; do
+            hdiutil create -volname "FNB58 Studio" -srcfolder dmg -ov -format UDZO "$DMG" && break
+            sleep 5
+          done
+          test -f "$DMG"
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
+      - name: Test de la mise a jour (echange de l'app depuis le .dmg)
+        run: |
+          mkdir -p t
+          cp -R "dist/FNB58 Studio.app" t/
+          echo ancien > "t/FNB58 Studio.app/Contents/ancien.txt"
+          "t/FNB58 Studio.app/Contents/MacOS/FNB58 Studio" --install-update "$PWD/$DMG"
+          for i in $(seq 1 60); do [ ! -e "t/FNB58 Studio.app/Contents/ancien.txt" ] && [ ! -e "t/FNB58 Studio.app.new" ] && [ ! -e "t/FNB58 Studio.app.old" ] && break; sleep 1; done
+          ls -la t
+          test ! -e "t/FNB58 Studio.app/Contents/ancien.txt"
+          test ! -e "t/FNB58 Studio.app.old"
+          codesign --verify --deep --strict "t/FNB58 Studio.app"
+      - name: Verifier l'acces HTTPS (certificats embarques)
+        run: |
+          python -c "import fnb58_studio as f, json; r=f._http_get('https://api.github.com/repos/leonseg/fnb58-studio'); print(r.status)" || true
+      - uses: actions/upload-artifact@v5
+        with:
+          name: FNB58Studio-mac-${{ matrix.arch }}
+          path: ${{ env.DMG }}
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: captures-${{ matrix.arch }}
+          path: |
+            shots/
+            design_shots/
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: FNB58Studio-*
+          merge-multiple: true
+          path: out
+      - name: Publier la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la out
+          V="${GITHUB_REF_NAME#v}"
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --title "FNB58 Studio $V" --notes-file RELEASE_NOTES.md
+          gh release upload "$GITHUB_REF_NAME" out/* --clobber

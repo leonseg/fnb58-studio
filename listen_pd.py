@@ -1,8 +1,8 @@
 """Écoute SEULEMENT (aucune commande de déclenchement) : journalise tout paquet non-mesure
 pendant que Léon navigue dans le menu PD du FNB58. Se reconnecte si l'USB tombe.
 python listen_pd.py 150"""
-import sys, time, hid
-sys.path.insert(0, r"C:\Users\admin\fnb58-app")
+import os, sys, time, hid
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fnb58_studio import CMD_INFO, CMD_START, CMD_REFRESH, crc8
 
 secs = float(sys.argv[1]) if len(sys.argv) > 1 else 150

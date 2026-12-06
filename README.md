@@ -19,6 +19,40 @@ Logiciel Windows et macOS pour le testeur USB FNIRSI FNB58 (compatible FNB48S, F
 - Thème clair ou sombre selon Windows / macOS (ou forcé : Affichage › Thème), couleur d'accentuation du système
 - Estimation du mode de charge (niveau VBUS + signature D+/D−)
 
+## Téléchargement (releases)
+
+**[Dernière version](https://github.com/leonseg/fnb58-studio/releases/latest)** ·
+[toutes les versions](https://github.com/leonseg/fnb58-studio/releases)
+
+| Ordinateur | Fichier de la release |
+|---|---|
+| Windows 10 / 11 | `FNB58Studio-<version>-windows.exe` (un seul fichier, rien à installer) |
+| Mac Apple Silicon (M1 à M4…) | `FNB58Studio-<version>-mac-apple-silicon.dmg` |
+| Mac Intel | `FNB58Studio-<version>-mac-intel.dmg` |
+
+Les fichiers ne sont pas signés : Windows SmartScreen › *Informations complémentaires › Exécuter
+quand même* ; Mac › *Réglages Système › Confidentialité et sécurité › Ouvrir quand même*.
+
+## Mises à jour
+
+Au démarrage (réglable dans Réglages › Mises à jour), l'application lit la dernière release de ce
+dépôt par l'API publique de GitHub. Si elle est plus récente, un lien apparaît dans la barre
+d'état et une fenêtre montre les notes de version :
+
+- **Installer et redémarrer** télécharge le fichier de l'ordinateur (taille et SHA-256 contrôlés).
+  Sous Windows, l'exe en cours est renommé en `.old` puis remplacé ; sous Mac, l'app du `.dmg`
+  remplace `FNB58 Studio.app` une fois l'application fermée. Elle redémarre ensuite d'elle-même.
+- **Ignorer cette version** : plus de rappel automatique pour cette version.
+- Aide › *Rechercher des mises à jour…* vérifie à la demande.
+
+Rien d'autre n'est envoyé à GitHub que la requête de la dernière version.
+
+## Publier une version
+
+1. Monter `VERSION` dans `fnb58_studio.py`, pousser.
+2. `git tag v1.6 && git push origin v1.6` : le workflow `Build` construit l'exe Windows et les deux
+   `.dmg`, les teste (interface, démo, remplacement par mise à jour) puis crée la release.
+
 ## Lancer
 
 ```
@@ -46,7 +80,7 @@ Test rapide de l'exe, sans appareil : `dist\FNB58Studio.exe --no-usb --demo --se
 
 ## Version Mac
 
-Construite par GitHub Actions (`.github/workflows/build-mac.yml`) sur un Mac Apple Silicon et un
+Construite par GitHub Actions (`.github/workflows/build.yml`) sur un Mac Apple Silicon et un
 Mac Intel : icône `.icns` (`mac/make_icns.py`), tests d'interface, `FNB58 Studio.app` signée ad hoc,
 test de l'app en démo, puis `.dmg`. Lancement manuel (Actions › Build macOS › Run workflow) ou
 en poussant une étiquette `v*`, qui joint les `.dmg` à la release.
