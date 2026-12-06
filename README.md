@@ -1,6 +1,6 @@
 # FNB58 Studio
 
-Logiciel Windows pour le testeur USB FNIRSI FNB58 (compatible FNB48S, FNB48, C1).
+Logiciel Windows et macOS pour le testeur USB FNIRSI FNB58 (compatible FNB48S, FNB48, C1).
 
 - Lecture HID directe (pas de pilote), ~100 mesures/s, contrôle CRC, reconnexion auto
 - Tension, courant, puissance, résistance, D+/D−, température (chiffres tabulaires, virgule décimale)
@@ -16,7 +16,7 @@ Logiciel Windows pour le testeur USB FNIRSI FNB58 (compatible FNB48S, FNB48, C1)
   charge le protocole demandé), avec plan d'étapes
 - Import de l'enregistrement hors-ligne
 - Export CSV, capture PNG, mode démo, réglages mémorisés
-- Thème clair ou sombre selon Windows (ou forcé : Affichage › Thème), couleur d'accentuation du système
+- Thème clair ou sombre selon Windows / macOS (ou forcé : Affichage › Thème), couleur d'accentuation du système
 - Estimation du mode de charge (niveau VBUS + signature D+/D−)
 
 ## Lancer
@@ -43,6 +43,17 @@ Oui / Non, menus contextuels) sont reprises de PySide6.
 
 Test rapide de l'exe, sans appareil : `dist\FNB58Studio.exe --no-usb --demo --selftest 6`
 (écrit `selftest.txt` et `selftest.png` à côté de l'exe).
+
+## Version Mac
+
+Construite par GitHub Actions (`.github/workflows/build-mac.yml`) sur un Mac Apple Silicon et un
+Mac Intel : icône `.icns` (`mac/make_icns.py`), tests d'interface, `FNB58 Studio.app` signée ad hoc,
+test de l'app en démo, puis `.dmg`. Lancement manuel (Actions › Build macOS › Run workflow) ou
+en poussant une étiquette `v*`, qui joint les `.dmg` à la release.
+
+Sur Mac : barre de menus native (Options et À propos dans le menu de l'app), ⌘ au lieu de Ctrl,
+Figer = ⌘P (⌘Espace est Spotlight). Pas de pilote ; macOS 13 ou plus récent. L'app n'est pas
+notariée : au premier lancement, Réglages Système › Confidentialité et sécurité › Ouvrir quand même.
 
 ## Licences
 

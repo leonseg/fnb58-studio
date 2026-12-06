@@ -25,10 +25,23 @@ from PySide6.QtWidgets import (
 import pyqtgraph as pg
 
 APP_NAME = "FNB58 Studio"
-VERSION = "1.3"
+VERSION = "1.4"
 
 # --no-usb (ou FNB58_NO_USB=1) : aucune detection USB, pour tester l'interface sans risque
 NO_USB = os.environ.get("FNB58_NO_USB", "").strip() == "1"
+
+IS_MAC = sys.platform == "darwin"
+OS_NAME = "macOS" if IS_MAC else "Windows"
+# macOS compte 72 pt par pouce (Windows 96) : memes tailles visuelles qu'a l'ecran Windows
+FONT_SCALE = 4 / 3 if IS_MAC else 1.0
+# Cmd+Espace = Spotlight sur Mac : figer devient Cmd+P (Ctrl = Cmd pour Qt sur Mac)
+PAUSE_KEY = "Ctrl+P" if IS_MAC else "Ctrl+Space"
+
+
+def key_text(seq):
+    """Raccourci lisible en francais (⌘R sur Mac, Ctrl+R sur Windows)."""
+    ks = QKeySequence(seq).toString(QKeySequence.NativeText)
+    return ks.replace("Space", "Espace").replace("Shift", "Maj")
 
 
 def make_settings():
@@ -925,12 +938,14 @@ def _tnum(f):
 
 def ui_font(pt=9.0, semibold=False, tnum=False):
     """Police d'interface : Segoe UI Variable Text (Windows 11), repli Segoe UI."""
-    if semibold:
+    if IS_MAC:
+        fam = _font_family("SF Pro Text", ".AppleSystemUIFont", "Helvetica Neue")
+    elif semibold:
         fam = _font_family("Segoe UI Variable Text Semibold", "Segoe UI Semibold", "Segoe UI")
     else:
         fam = _font_family("Segoe UI Variable Text", "Segoe UI")
     f = QFont(fam)
-    f.setPointSizeF(pt)
+    f.setPointSizeF(pt * FONT_SCALE)
     if semibold and "Semibold" not in fam:
         f.setWeight(QFont.DemiBold)
     return _tnum(f) if tnum else f
@@ -938,12 +953,15 @@ def ui_font(pt=9.0, semibold=False, tnum=False):
 
 def num_font(pt=20.0, display=True):
     """Chiffres des mesures : Semibold, chiffres tabulaires."""
-    if display:
+    if IS_MAC:
+        fam = _font_family("SF Pro Display" if display else "SF Pro Text",
+                           ".AppleSystemUIFont", "Helvetica Neue")
+    elif display:
         fam = _font_family("Segoe UI Variable Display Semibold", "Segoe UI Semibold", "Segoe UI")
     else:
         fam = _font_family("Segoe UI Variable Text Semibold", "Segoe UI Semibold", "Segoe UI")
     f = QFont(fam)
-    f.setPointSizeF(pt)
+    f.setPointSizeF(pt * FONT_SCALE)
     if "Semibold" not in fam:
         f.setWeight(QFont.DemiBold)
     return _tnum(f)
@@ -951,8 +969,8 @@ def num_font(pt=20.0, display=True):
 
 def mono_font(pt=9.0):
     """Seulement pour le journal."""
-    f = QFont(_font_family("Consolas", "Cascadia Mono"))
-    f.setPointSizeF(pt)
+    f = QFont(_font_family("SF Mono", "Menlo") if IS_MAC else _font_family("Consolas", "Cascadia Mono"))
+    f.setPointSizeF(pt * FONT_SCALE)
     return f
 
 
@@ -1387,7 +1405,7 @@ class Main(QMainWindow):
         self.act_rec.setShortcut(QKeySequence("Ctrl+R"))
         self.act_pause = QAction("Figer l'affichage", self, checkable=True, triggered=self.toggle_pause)
         self.act_pause.setIconText("Figer")
-        self.act_pause.setShortcut(QKeySequence("Ctrl+Space"))
+        self.act_pause.setShortcut(QKeySequence(PAUSE_KEY))
         self.act_pause.setShortcutContext(Qt.ApplicationShortcut)
         self.act_follow = QAction("Suivre en direct", self, checkable=True, checked=True)
         self.act_follow.setIconText("Suivre")
@@ -1678,7 +1696,7 @@ class Main(QMainWindow):
         rl.addWidget(self.cb_rec_rate, 0, 1)
         rl.addWidget(self.chk_excel_fr, 1, 0, 1, 3)
         rl.addWidget(self.lbl_rec, 2, 0, 1, 3)
-        rl.addWidget(hint("Ctrl+R démarre / arrête ; le nom du fichier CSV est demandé au départ. "
+        rl.addWidget(hint(f"{key_text('Ctrl+R')} démarre / arrête ; le nom du fichier CSV est demandé au départ. "
                           "Ces options sont figées pendant un enregistrement."), 3, 0, 1, 3)
 
         disp = QGroupBox("Affichage")
@@ -1689,7 +1707,7 @@ class Main(QMainWindow):
         self.cb_smooth.setToolTip("Lissage des valeurs du panneau Mesures (pas des graphiques "
                                   "ni des fichiers).")
         self.cb_theme = QComboBox()
-        self.cb_theme.addItems(["Système (Windows)", "Clair", "Sombre"])
+        self.cb_theme.addItems([f"Système ({OS_NAME})", "Clair", "Sombre"])
         self.cb_theme.setCurrentIndex(("system", "light", "dark").index(self.theme_pref))
         self.cb_theme.setToolTip("Thème de l'interface (aussi dans Affichage › Thème)")
         self.cb_theme.currentIndexChanged.connect(
@@ -1771,10 +1789,11 @@ class Main(QMainWindow):
     # ---------------------------------------------------------------- menus
     def _build_menus(self):
         mb = self.menuBar()
-        mb.setNativeMenuBar(False)
+        mb.setNativeMenuBar(IS_MAC)            # Mac : barre de menus en haut de l'ecran
 
         def act(text, fn=None, shortcut=None, icon=None, checkable=False, tip=None):
             a = QAction(text, self, checkable=checkable)
+            a.setMenuRole(QAction.NoRole)          # Mac : pas de deplacement devine d'apres le texte
             if fn is not None:
                 a.triggered.connect(fn)
             if shortcut:
@@ -1804,6 +1823,7 @@ class Main(QMainWindow):
             QUrl.fromLocalFile(docs)), icon="folder_open_20_regular"))
         m.addSeparator()
         self.act_quit = act("Quitter", self.close, "Ctrl+Q")
+        self.act_quit.setMenuRole(QAction.QuitRole)
         m.addAction(self.act_quit)
 
         m = mb.addMenu("&Acquisition")
@@ -1852,7 +1872,7 @@ class Main(QMainWindow):
         m.addSeparator()
         sub = m.addMenu("Thème")
         self.theme_actions = QActionGroup(self)
-        for pref, name in (("system", "Système (Windows)"), ("light", "Clair"), ("dark", "Sombre")):
+        for pref, name in (("system", f"Système ({OS_NAME})"), ("light", "Clair"), ("dark", "Sombre")):
             a = QAction(name, self, checkable=True)
             a.setData(pref)
             a.setChecked(pref == self.theme_pref)
@@ -1882,6 +1902,7 @@ class Main(QMainWindow):
         m.addAction(act("Session de charge…", self._open_settings))
         self.act_options = act("Options…", self._open_settings, "Ctrl+,",
                                icon="settings_20_regular")
+        self.act_options.setMenuRole(QAction.PreferencesRole)
         m.addAction(self.act_options)
 
         m = mb.addMenu("&Aide")
@@ -1890,7 +1911,9 @@ class Main(QMainWindow):
         self.act_help.setShortcutContext(Qt.ApplicationShortcut)
         m.addAction(self.act_help)
         m.addSeparator()
-        m.addAction(act(f"À propos de {APP_NAME}", self.show_about))
+        a_about = act(f"À propos de {APP_NAME}", self.show_about)
+        a_about.setMenuRole(QAction.AboutRole)
+        m.addAction(a_about)
 
     def _sync_smooth_actions(self, *_):
         for a in self.smooth_actions.actions():
@@ -2098,7 +2121,7 @@ class Main(QMainWindow):
                 d = self._plot_data = self._plot_data.copy()
                 for curve, col in self.curves.values():
                     curve.setData(d[:, C_T], d[:, col])
-            self.glw.set_badge("Affichage figé · Ctrl+Espace pour reprendre" if self.paused else "")
+            self.glw.set_badge(f"Affichage figé · {key_text(PAUSE_KEY)} pour reprendre" if self.paused else "")
 
     def _style_counters(self, dim):
         """Compteurs : grises (mais conserves) quand l'appareil ne transmet plus."""
@@ -2134,7 +2157,7 @@ class Main(QMainWindow):
             a = QAction(self.CURVE_SHORT[key], self, checkable=True)
             a.setChecked(key in ("V", "I", "P"))
             a.setShortcut(QKeySequence(f"Ctrl+{n + 1}"))
-            a.setToolTip(f"Afficher le graphique {name} ({unit}) — Ctrl+{n + 1}")
+            a.setToolTip(f"Afficher le graphique {name} ({unit}) — {key_text(f'Ctrl+{n + 1}')}")
             a.setIconText(self.CURVE_SHORT[key])
             a.setText(f"{name} ({unit})")
             a.toggled.connect(self.rebuild_plots)
