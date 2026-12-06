@@ -20,9 +20,9 @@ jobs:
             arch: intel
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
 
@@ -93,12 +93,12 @@ jobs:
           test -f "$DMG"
           echo "DMG=$DMG" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: FNB58Studio-mac-${{ matrix.arch }}
           path: ${{ env.DMG }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: captures-${{ matrix.arch }}
